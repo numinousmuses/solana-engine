@@ -156,14 +156,14 @@ std::optional<MainnetSnapshotMeta>
 restore_mainnet_tar_zst_snapshot(std::span<const std::uint8_t> archive_bytes,
                                  accounts::AccountsDb& db,
                                  ForkId target_fork) {
-    if (archive_bytes.size() < 512) return std::nullopt;
+    if (archive_bytes.size() < 4) return std::nullopt;
 
     std::vector<std::uint8_t> decompressed;
     std::span<const std::uint8_t> tar = archive_bytes;
     bool was_zstd = false;
 
     // Detect Zstandard magic number (0xFD2FB528 little-endian: 28 B5 2F FD)
-    if (archive_bytes.size() >= 4 && load_le32(archive_bytes.data()) == 0xFD2FB528U) {
+    if (load_le32(archive_bytes.data()) == 0xFD2FB528U) {
 #if SOLANA_HAS_ZSTD
         unsigned long long dsz = ::ZSTD_getFrameContentSize(archive_bytes.data(), archive_bytes.size());
         if (dsz == ZSTD_CONTENTSIZE_ERROR || dsz == ZSTD_CONTENTSIZE_UNKNOWN || dsz > (1ULL << 31)) {
@@ -180,6 +180,8 @@ restore_mainnet_tar_zst_snapshot(std::span<const std::uint8_t> archive_bytes,
         return std::nullopt;
 #endif
     }
+
+    if (tar.size() < 512) return std::nullopt;
 
     MainnetSnapshotMeta meta{};
     meta.zstd_compressed = was_zstd;
