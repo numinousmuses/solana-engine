@@ -1,0 +1,59 @@
+{
+  "benchmarks": [
+    {
+      "name": "Exec System Transfer (1 core)",
+      "trials": 9,
+      "ns_per_op": 388.7839,
+      "ops_per_sec": 2572122.74,
+      "gb_per_sec": 0.0000,
+      "median_ns": 1592459.0000,
+      "p95_ns": 2176791.4000,
+      "p99_ns": 2275258.2800,
+      "ci95_ns": 173066.7157
+    },
+    {
+      "name": "Exec System Transfer (18 cores)",
+      "trials": 11,
+      "ns_per_op": 2713.9893,
+      "ops_per_sec": 368461.30,
+      "gb_per_sec": 0.0000,
+      "median_ns": 11116500.0000,
+      "p95_ns": 24832333.0000,
+      "p99_ns": 27275466.6000,
+      "ci95_ns": 5414994.3685
+    },
+    {
+      "name": "Exec SPL Token Transfer (18 cores)",
+      "trials": 11,
+      "ns_per_op": 2425.5168,
+      "ops_per_sec": 412283.26,
+      "gb_per_sec": 0.0000,
+      "median_ns": 9934917.0000,
+      "p95_ns": 21480895.5000,
+      "p99_ns": 21927445.5000,
+      "ci95_ns": 3630733.4611
+    },
+    {
+      "name": "Exec sBPF AMM Swap [ARM64 JIT, 18C]",
+      "trials": 11,
+      "ns_per_op": 2695.6582,
+      "ops_per_sec": 370966.91,
+      "gb_per_sec": 0.0000,
+      "median_ns": 11041416.0000,
+      "p95_ns": 23579812.0000,
+      "p99_ns": 25626295.2000,
+      "ci95_ns": 3248358.5794
+    },
+    {
+      "name": "Exec Mixed Mainnet Block (18 cores)",
+      "trials": 11,
+      "ns_per_op": 2746.1650,
+      "ops_per_sec": 364144.17,
+      "gb_per_sec": 0.0000,
+      "median_ns": 11248292.0000,
+      "p95_ns": 21439062.5000,
+      "p99_ns": 28604646.1000,
+      "ci95_ns": 3561824.7783
+    }
+  ]
+}

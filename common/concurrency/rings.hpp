@@ -244,15 +244,21 @@ public:
     explicit SeqLock(const T& initial) noexcept { write(initial); }
 
     // Single-writer update (external writer serialization required if multiple writers).
+    // Note on ARM64 weak memory ordering:
+    //   `seq_.store(s + 1)` MUST become globally visible BEFORE any `words_[i].store`,
+    //   and all `words_[i].store` MUST become visible BEFORE `seq_.store(s + 2)`.
+    //   Using `std::atomic_thread_fence(std::memory_order_seq_cst)` emits `dmb ish`
+    //   on ARM64, preventing BOTH compiler hoisting and out-of-order store buffering!
     void write(const T& v) noexcept {
         std::uint64_t tmp[kWords]{};
         std::memcpy(tmp, &v, sizeof(T));
         std::uint64_t s = seq_.load(std::memory_order_relaxed);
-        seq_.store(s + 1, std::memory_order_release); // Odd: write in progress
-        std::atomic_thread_fence(std::memory_order_release);
+        seq_.store(s + 1, std::memory_order_relaxed); // Odd: write in progress
+        std::atomic_thread_fence(std::memory_order_seq_cst);
         for (std::size_t i = 0; i < kWords; ++i) {
             words_[i].store(tmp[i], std::memory_order_relaxed);
         }
+        std::atomic_thread_fence(std::memory_order_release);
         seq_.store(s + 2, std::memory_order_release); // Even: consistent
     }
 
@@ -269,8 +275,8 @@ public:
             for (std::size_t i = 0; i < kWords; ++i) {
                 tmp[i] = words_[i].load(std::memory_order_relaxed);
             }
-            std::atomic_thread_fence(std::memory_order_acquire);
-            std::uint64_t s1 = seq_.load(std::memory_order_acquire);
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+            std::uint64_t s1 = seq_.load(std::memory_order_relaxed);
             if (s0 == s1) [[likely]] {
                 std::memcpy(&copy, tmp, sizeof(T));
                 return copy;
