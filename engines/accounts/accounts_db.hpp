@@ -226,6 +226,11 @@ public:
     template <typename Fn>
     bool read_with(ForkId fork, const Pubkey& key, Fn&& fn) const;
 
+    // Iterate over every live account visible on `fork` (used by Snapshot export!).
+    // Invokes `fn(const Pubkey&, const AccountView&)` across all 256 shards.
+    template <typename Fn>
+    void for_each_account(ForkId fork, Fn&& fn) const;
+
     // Convenience: fast lamport balance lookup with zero heap allocations!
     [[nodiscard]] std::optional<Lamports> load_lamports(ForkId fork, const Pubkey& key) const;
 
@@ -326,6 +331,35 @@ bool AccountsDb::read_with(ForkId fork, const Pubkey& key, Fn&& fn) const {
         vidx = vn.next_version;
     }
     return false;
+}
+
+template <typename Fn>
+void AccountsDb::for_each_account(ForkId fork, Fn&& fn) const {
+    for (const auto& sh : shards_) {
+        SharedSpinGuard lk(sh.mu);
+        for (std::size_t i = 0; i < sh.capacity; ++i) {
+            if ((sh.ctrl[i] & 0x80U) != 0) continue;
+            std::uint32_t vidx = sh.heads[i];
+            while (vidx != 0xFFFFFFFFU) {
+                const VersionNode& vn = sh.versions[vidx];
+                if (vn.fork_id == fork || forks_.is_ancestor(vn.fork_id, fork)) {
+                    AccountView view;
+                    view.lamports   = vn.lamports;
+                    view.owner      = vn.owner;
+                    view.executable = (vn.executable != 0);
+                    view.rent_epoch = vn.rent_epoch;
+                    view.slot       = vn.slot;
+                    view.fork_id    = vn.fork_id;
+                    if (vn.data_len > 0) {
+                        view.data = {sh.data_arena.data() + vn.data_offset, vn.data_len};
+                    }
+                    fn(sh.keys[i], view);
+                    break;
+                }
+                vidx = vn.next_version;
+            }
+        }
+    }
 }
 
 } // namespace solana::accounts
