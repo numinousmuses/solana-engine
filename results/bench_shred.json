@@ -1,0 +1,59 @@
+{
+  "benchmarks": [
+    {
+      "name": "RS 32+32 Encode [4x-Fused NEON, 1C]",
+      "trials": 11,
+      "ns_per_op": 295.0208,
+      "ops_per_sec": 3389591.01,
+      "gb_per_sec": 1.7355,
+      "median_ns": 9440667.0000,
+      "p95_ns": 11657562.5000,
+      "p99_ns": 11891312.5000,
+      "ci95_ns": 549182.9150
+    },
+    {
+      "name": "RS 32+32 Recover 16-lost [NEON, 1C]",
+      "trials": 11,
+      "ns_per_op": 1110.1855,
+      "ops_per_sec": 900750.33,
+      "gb_per_sec": 0.4612,
+      "median_ns": 14210375.0000,
+      "p95_ns": 15037874.5000,
+      "p99_ns": 15338341.3000,
+      "ci95_ns": 229400.0381
+    },
+    {
+      "name": "RS 32+32 Encode [4x-Fused NEON, 18C]",
+      "trials": 11,
+      "ns_per_op": 66.6330,
+      "ops_per_sec": 15007572.18,
+      "gb_per_sec": 7.6839,
+      "median_ns": 15352250.0000,
+      "p95_ns": 17761416.5000,
+      "p99_ns": 17858283.3000,
+      "ci95_ns": 651258.4136
+    },
+    {
+      "name": "Full Merkle Shredder (RS+SHA256+Ed25519)",
+      "trials": 11,
+      "ns_per_op": 2187.5977,
+      "ops_per_sec": 457122.45,
+      "gb_per_sec": 0.5613,
+      "median_ns": 2800125.0000,
+      "p95_ns": 3429333.0000,
+      "p99_ns": 3438633.0000,
+      "ci95_ns": 176259.5942
+    },
+    {
+      "name": "Shred Merkle Proof Verify (1C, ARMv8)",
+      "trials": 11,
+      "ns_per_op": 1742.7865,
+      "ops_per_sec": 573793.75,
+      "gb_per_sec": 0.7046,
+      "median_ns": 22307667.0000,
+      "p95_ns": 22445750.0000,
+      "p99_ns": 22511450.0000,
+      "ci95_ns": 63253.2730
+    }
+  ]
+}
