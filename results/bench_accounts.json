@@ -1,0 +1,70 @@
+{
+  "benchmarks": [
+    {
+      "name": "AccountsDb read_with (1T, 200k keys)",
+      "trials": 11,
+      "ns_per_op": 145.5273,
+      "ops_per_sec": 6871561.32,
+      "gb_per_sec": 0.0000,
+      "median_ns": 72763667.0000,
+      "p95_ns": 84821145.5000,
+      "p99_ns": 86509261.9000,
+      "ci95_ns": 3192188.1827
+    },
+    {
+      "name": "AccountsDb read_with (all cores, 200k)",
+      "trials": 11,
+      "ns_per_op": 39.1087,
+      "ops_per_sec": 25569766.31,
+      "gb_per_sec": 0.0000,
+      "median_ns": 78217375.0000,
+      "p95_ns": 103040624.5000,
+      "p99_ns": 112333957.7000,
+      "ci95_ns": 8262902.8638
+    },
+    {
+      "name": "AccountsDb store in-mem (1T, 165B SPL)",
+      "trials": 9,
+      "ns_per_op": 142.1687,
+      "ops_per_sec": 7033894.58,
+      "gb_per_sec": 0.0000,
+      "median_ns": 14216875.0000,
+      "p95_ns": 16917584.0000,
+      "p99_ns": 17659784.0000,
+      "ci95_ns": 876680.1556
+    },
+    {
+      "name": "AccountsDb store in-mem (all cores)",
+      "trials": 9,
+      "ns_per_op": 350.4100,
+      "ops_per_sec": 2853799.83,
+      "gb_per_sec": 0.0000,
+      "median_ns": 70082000.0000,
+      "p95_ns": 108504975.4000,
+      "p99_ns": 122191962.2800,
+      "ci95_ns": 18646378.8312
+    },
+    {
+      "name": "AccountsLtHash NEON add_inplace (2KB)",
+      "trials": 11,
+      "ns_per_op": 101.6547,
+      "ops_per_sec": 9837226.75,
+      "gb_per_sec": 20.1466,
+      "median_ns": 50827333.0000,
+      "p95_ns": 59269145.5000,
+      "p99_ns": 64689829.1000,
+      "ci95_ns": 4481762.5965
+    },
+    {
+      "name": "AccountsDb store WAL durable (1T, 165B)",
+      "trials": 7,
+      "ns_per_op": 6135.6375,
+      "ops_per_sec": 162982.25,
+      "gb_per_sec": 0.0000,
+      "median_ns": 122712750.0000,
+      "p95_ns": 154590403.8000,
+      "p99_ns": 160545313.5600,
+      "ci95_ns": 17773158.6912
+    }
+  ]
+}
