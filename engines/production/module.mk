@@ -4,7 +4,9 @@
 
 MODULES += production
 
-PRODUCTION_SRCS := engines/production/production_engine.cpp
+PRODUCTION_SRCS := \
+	engines/production/production_engine.cpp \
+	engines/production/bundle_auction.cpp
 PRODUCTION_OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(PRODUCTION_SRCS))
 PRODUCTION_LIB  := $(BUILD_DIR)/libsolana_production.a
 

@@ -22,6 +22,7 @@
 // ============================================================================
 
 #include "sbpf_jit_arm64.hpp"
+#include "sbpf_ssa_opt.hpp"
 
 #include <bit>
 #include <cassert>
@@ -105,6 +106,7 @@ constexpr std::uint32_t X9  = 9,  X10 = 10, X11 = 11, X12 = 12;
 constexpr std::uint32_t X13 = 13; // JitContext*
 constexpr std::uint32_t X14 = 14; // cu_remaining
 constexpr std::uint32_t X15 = 15; // sBPF r10 (frame pointer)
+constexpr std::uint32_t X16 = 16; // SSA cached validated host base pointer!
 constexpr std::uint32_t X29 = 29, X30 = 30, XZR = 31, SP = 31;
 
 // Map sBPF guest register [0..10] -> dedicated ARM64 register (0 spills!)
@@ -410,6 +412,7 @@ JitProgram JitProgram::compile(const VerifiedProgram& prog, JitOptLevel opt) {
 
     const bool optimize = (opt == JitOptLevel::Optimized);
     const std::size_t n = prog.insns.size();
+    const SsaOptPlan ssa = optimize ? analyze_ssa_opts(prog) : SsaOptPlan{};
 
     // ------------------------------------------------------------------------
     // Main Instruction Lowering Loop
@@ -436,7 +439,7 @@ JitProgram JitProgram::compile(const VerifiedProgram& prog, JitOptLevel opt) {
         const std::uint64_t uimm64 = static_cast<std::uint64_t>(imm64);
         const std::uint32_t uimm32 = static_cast<std::uint32_t>(in.imm);
 
-        auto load_addr = [&](std::uint32_t base_reg, std::int16_t off) {
+        auto load_addr = [&](std::uint32_t base_reg, std::int32_t off) {
             if (off == 0) {
                 a.mov64(X9, base_reg);
             } else if (off > 0 && off <= 4095) {
@@ -449,6 +452,28 @@ JitProgram JitProgram::compile(const VerifiedProgram& prog, JitOptLevel opt) {
             }
         };
 
+        // SSA-optimized memory address resolver -> leaves exact host pointer in X9!
+        auto resolve_mem_ptr = [&](std::uint32_t base_reg, std::int16_t off,
+                                   std::uint32_t access_len, bool is_write) {
+            if (optimize && pc < ssa.mem_plan.size()) {
+                const auto& mp = ssa.mem_plan[pc];
+                if (mp.is_group_leader) {
+                    load_addr(base_reg, mp.min_off);
+                    emit_translate(static_cast<std::uint32_t>(mp.span_len), mp.need_write);
+                    a.mov64(X16, X9); // Cache validated host base in X16!
+                    if (mp.rel_off != 0) a.add64_imm(X9, X16, static_cast<std::uint32_t>(mp.rel_off));
+                    return;
+                }
+                if (mp.uses_cached_base) {
+                    if (mp.rel_off == 0) a.mov64(X9, X16);
+                    else                 a.add64_imm(X9, X16, static_cast<std::uint32_t>(mp.rel_off));
+                    return;
+                }
+            }
+            load_addr(base_reg, off);
+            emit_translate(access_len, is_write);
+        };
+
         switch (in.opc) {
             case op::LD_DW_IMM: {
                 std::uint64_t lo = static_cast<std::uint32_t>(in.imm);
@@ -459,33 +484,33 @@ JitProgram JitProgram::compile(const VerifiedProgram& prog, JitOptLevel opt) {
 
             // ---- Memory Loads ----
             case op::LD_B_REG:
-                load_addr(rs, in.off); emit_translate(1, false); a.ldrb(rd, X9); break;
+                resolve_mem_ptr(rs, in.off, 1, false); a.ldrb(rd, X9); break;
             case op::LD_H_REG:
-                load_addr(rs, in.off); emit_translate(2, false); a.ldrh(rd, X9); break;
+                resolve_mem_ptr(rs, in.off, 2, false); a.ldrh(rd, X9); break;
             case op::LD_W_REG:
-                load_addr(rs, in.off); emit_translate(4, false); a.ldrw(rd, X9); break;
+                resolve_mem_ptr(rs, in.off, 4, false); a.ldrw(rd, X9); break;
             case op::LD_DW_REG:
-                load_addr(rs, in.off); emit_translate(8, false); a.ldr64_uoff(rd, X9, 0); break;
+                resolve_mem_ptr(rs, in.off, 8, false); a.ldr64_uoff(rd, X9, 0); break;
 
             // ---- Memory Stores (imm) ----
             case op::ST_B_IMM:
-                load_addr(rd, in.off); emit_translate(1, true); a.mov_imm64(X10, uimm32 & 0xFFU); a.strb(X10, X9); break;
+                resolve_mem_ptr(rd, in.off, 1, true); a.mov_imm64(X10, uimm32 & 0xFFU); a.strb(X10, X9); break;
             case op::ST_H_IMM:
-                load_addr(rd, in.off); emit_translate(2, true); a.mov_imm64(X10, uimm32 & 0xFFFFU); a.strh(X10, X9); break;
+                resolve_mem_ptr(rd, in.off, 2, true); a.mov_imm64(X10, uimm32 & 0xFFFFU); a.strh(X10, X9); break;
             case op::ST_W_IMM:
-                load_addr(rd, in.off); emit_translate(4, true); a.mov_imm64(X10, uimm32); a.strw(X10, X9); break;
+                resolve_mem_ptr(rd, in.off, 4, true); a.mov_imm64(X10, uimm32); a.strw(X10, X9); break;
             case op::ST_DW_IMM:
-                load_addr(rd, in.off); emit_translate(8, true); a.mov_imm64(X10, uimm64); a.str64_uoff(X10, X9, 0); break;
+                resolve_mem_ptr(rd, in.off, 8, true); a.mov_imm64(X10, uimm64); a.str64_uoff(X10, X9, 0); break;
 
             // ---- Memory Stores (reg) ----
             case op::ST_B_REG:
-                load_addr(rd, in.off); emit_translate(1, true); a.strb(rs, X9); break;
+                resolve_mem_ptr(rd, in.off, 1, true); a.strb(rs, X9); break;
             case op::ST_H_REG:
-                load_addr(rd, in.off); emit_translate(2, true); a.strh(rs, X9); break;
+                resolve_mem_ptr(rd, in.off, 2, true); a.strh(rs, X9); break;
             case op::ST_W_REG:
-                load_addr(rd, in.off); emit_translate(4, true); a.strw(rs, X9); break;
+                resolve_mem_ptr(rd, in.off, 4, true); a.strw(rs, X9); break;
             case op::ST_DW_REG:
-                load_addr(rd, in.off); emit_translate(8, true); a.str64_uoff(rs, X9, 0); break;
+                resolve_mem_ptr(rd, in.off, 8, true); a.str64_uoff(rs, X9, 0); break;
 
             // ---- 64-bit ALU (with strength reduction & peephole folding!) ----
             case op::ADD64_IMM:

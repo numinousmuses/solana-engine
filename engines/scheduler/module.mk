@@ -4,7 +4,9 @@
 
 MODULES += scheduler
 
-SCHEDULER_SRCS := engines/scheduler/scheduler.cpp
+SCHEDULER_SRCS := \
+	engines/scheduler/scheduler.cpp \
+	engines/scheduler/speculative_stm.cpp
 SCHEDULER_OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(SCHEDULER_SRCS))
 SCHEDULER_LIB  := $(BUILD_DIR)/libsolana_scheduler.a
 
