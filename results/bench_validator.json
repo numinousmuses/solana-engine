@@ -1,0 +1,15 @@
+{
+  "benchmarks": [
+    {
+      "name": "E2E Slot (QUIC->Exec->Shred->30%Loss->Replay)",
+      "trials": 7,
+      "ns_per_op": 16990.7227,
+      "ops_per_sec": 58855.65,
+      "gb_per_sec": 0.0000,
+      "median_ns": 4349625.0000,
+      "p95_ns": 9227712.4000,
+      "p99_ns": 9615442.4800,
+      "ci95_ns": 1935182.0794
+    }
+  ]
+}

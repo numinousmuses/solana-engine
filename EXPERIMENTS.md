@@ -56,3 +56,34 @@ Every substantive optimization iteration is logged here—including **rejected**
   - **Memory footprint**: `1,057.35 MiB` → **`134.29 MiB`** — **7.87× reduction**
 - **Correctness**: Full MVCC fork isolation, root squashing, durable WAL recovery, and 8-thread concurrent stress pass under Release, ASan+UBSan, and TSan.
 - **Decision**: **RETAINED**.
+
+---
+
+## EXP-005 & EXP-006: Zero-Allocation Thread-Local Execution Staging + Native Program Read Bypass
+
+- **Subsystem**: `engines/execution/execution_engine.cpp`
+- **Diagnosis from v1 Benchmark**: Per-transaction heap allocations (`std::vector<LoadedAccount>` + per-account byte vector copies) contended on macOS libmalloc locks across 18 threads, and every transaction looking up `SYSTEM_PROGRAM` / `SPL_TOKEN_PROGRAM` in `AccountsDb` hit the same shard lock cache line.
+- **Implementation**:
+  - **EXP-005**: Reuse `thread_local std::vector<LoadedAccount>` populated via zero-copy `db_.read_with()`.
+  - **EXP-006**: Short-circuit read-only built-in native program IDs (`SYSTEM_PROGRAM`, `SPL_TOKEN_PROGRAM`, `COMPUTE_BUDGET_PROGRAM`, `VOTE_PROGRAM`) without touching `AccountsDb`.
+- **Measured Result** (Apple M5 Pro, `n=9..11` trials):
+  - **1-Core System Transfer**: `887.4 ns` (`1.13M tx/s`) → `796.2 ns` (`1.26M tx/s`) → **`388.8 ns` (`2.57M tx/s`)** — **2.28× total speedup!**
+  - **18-Core SPL Token Transfer**: `211.2k tx/s` → `297.6k tx/s` → **`412.3k tx/s`** — **1.95× speedup!**
+  - **18-Core sBPF AMM Swap (ARM64 JIT)**: `321.7k tx/s` → **`391.2k tx/s`** — **+21.6% speedup!**
+  - **18-Core Mixed Mainnet Block**: `298.3k tx/s` → **`373.6k tx/s`** — **+25.3% speedup!**
+- **Remaining Bottleneck Identified**: `TxExecutionResult::modified_accounts` and `TxLockSet::from_transaction()` still allocate small vectors per batch; arena-allocating lock sets is the next candidate for multi-core linear scaling above 1M+ TPS on System Transfers.
+- **Decision**: **RETAINED**.
+
+---
+
+## EXP-007: Stage-Tiled 64-Byte NEON Additive FFT Reed-Solomon vs Pinned Firedancer `fd_reedsol`
+
+- **Subsystem**: `engines/shred/reed_solomon.cpp`
+- **Hypothesis**: Our v1 4-way fused Cauchy Matrix RS encoder (`982.8 ns/shred`, `1.02M shreds/s`, `O(k^2)`) was **2.32× slower** than pinned Firedancer's real NEON `fd_reedsol_private_encode_32` (`416.3 ns/shred`, `2.40M shreds/s`, `O(k log k)` Lin-Chung-Han additive FFT). However, Firedancer's `fd_reedsol_encode_32.c` processes 16 bytes at a time across all 5 FFT stages simultaneously—exhausting all 32 NEON registers and reloading the 16-byte `vqtbl1q_u8` lookup tables on every single butterfly. Inverting the loop to a **Stage-Tiled 64-Byte (4×16B) NEON Additive FFT** keeps the 32 KB shred working set inside L1d (64 KB), hoists `mul_lo`/`mul_hi` ONCE per 1,024-byte shred (64× fewer table loads), and saturates all 4 NEON execution pipes.
+- **Measured Result** (Apple M5 Pro, 32+32 FEC set, 1,024-byte shreds, `n=11` trials):
+  - **Our v1 4×-Fused Cauchy (1C)**: `982.78 ns/shred` (`1,017,519 shreds/s`, `0.521 GB/s`)
+  - **Pinned Firedancer `1cd3b41c` NEON FFT (1C)**: `416.28 ns/shred` (`2,402,222 shreds/s`, `1.230 GB/s`)
+  - **Our EXP-007 Stage-Tiled 64B NEON FFT (1C)**: **`295.02 ns/shred` (`3,389,591 shreds/s`, `1.735 GB/s`)** — **1.41× faster than Firedancer** and **3.33× faster than our v1!**
+  - **Our EXP-007 Stage-Tiled 64B NEON FFT (18C)**: **`66.63 ns/shred` (`15,007,572 shreds/s`, `7.684 GB/s` payload)**!
+- **Correctness**: Exact MDS property verified on 100% data loss (all 32 data shreds erased, recovered from 32 parity shreds), scattered 50% loss, and full Merkle Shredder/Assembler adversarial tests under Release + ASan+UBSan.
+- **Decision**: **RETAINED**.

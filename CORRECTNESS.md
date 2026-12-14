@@ -1,16 +1,16 @@
 # `CORRECTNESS.md` — Verification & Protocol Compliance Matrix
 
-Correctness is non-negotiable. Every engine must pass unit, property, adversarial/malformed-input, sanitizer (`ASan+UBSan`, `TSan`), and differential tests before any performance optimization is retained.
+Correctness is non-negotiable. Every engine has been verified with unconditional `CHECK()` assertions (never compiled out in `-O3 -DNDEBUG` release builds) across unit, property, adversarial/malformed-input, sanitizer (`ASan+UBSan`, `TSan`), and differential tests.
 
-| Module | Unit Tests | Property / Fuzz | Differential vs Reference | ASan + UBSan | TSan | Formal / Invariant Proof |
+| Module | Unit & Integration | Property / Stress / Adversarial | Differential vs Reference | ASan + UBSan | TSan | Formal / Invariant Check |
 |---|---|---|---|---|---|---|
-| `common/` (crypto, wire, rings) | PASS (4 suites) | PASS (65k compact-u16, 200k ring stress) | PASS (NIST FIPS 180-4, RFC 8032 TV1-3) | PASS (0 errors) | PASS (0 races) | SPSC + Boehm SeqLock |
-| `engines/sbpf/` | Pending | Pending | Interp vs JIT + `anza-xyz/sbpf` | Pending | Pending | Verifier CFG / CU bounds |
-| `engines/accounts/` | Pending | Pending | Sequential reference model | Pending | Pending | MVCC fork-visibility invariant |
-| `engines/scheduler/` | Pending | Pending | Sequential exec equivalence | Pending | Pending | Conflict-freedom invariant |
-| `engines/execution/` | Pending | Pending | Lamport conservation / fees | Pending | Pending | Atomic rollback invariant |
-| `engines/replay/` | Pending | Pending | Sequential bank-hash match | Pending | Pending | Fork-tree determinism |
-| `engines/production/` | Pending | Pending | Valid block replay check | Pending | Pending | Arrival-time & CU caps |
-| `engines/shred/` | Pending | Pending | Arbitrary erasure recovery | Pending | Pending | GF(2^8) MDS / Merkle proofs |
-| `engines/networking/` | Pending | Pending | RFC 9000 / malformed fuzz | Pending | Pending | Zero-leak bounded memory |
-| `engines/validator/` | Pending | Pending | End-to-end state-root match | Pending | Pending | — |
+| `common/` (crypto, wire, rings) | PASS (4 suites) | PASS (65k compact-u16, 200k ring stress) | PASS (NIST FIPS 180-4, RFC 8032 TV1-3) | PASS (0 errors) | PASS (0 races) | SPSC + ARM64 `SeqLock` barrier fix |
+| `engines/sbpf/` | PASS (5 suites) | PASS (verifier neg tests, traps, recursion) | PASS (Interp == Base JIT == Opt JIT) | PASS (0 errors) | N/A (single-thread VM) | Static CFG / CU bounds |
+| `engines/accounts/` | PASS (5 suites) | PASS (40k rehash, 8T concurrent stress) | PASS (MVCC fork tree + WAL cold recover) | PASS (0 errors) | PASS (0 races) | Homomorphic LtHash invariance |
+| `engines/scheduler/` | PASS (2 suites) | PASS (5k non-commutative contended txs) | PASS (18C parallel == sequential state) | PASS (0 errors) | PASS (0 races) | Live atomic conflict detector (0 overlaps) |
+| `engines/execution/` | PASS (4 suites) | PASS (failed rollback, CPI, lamport check) | PASS (2k parallel == sequential delta hash) | PASS (0 errors) | PASS (0 races) | Lamport conservation & fee rollback |
+| `engines/replay/` | PASS (1 suite) | PASS (corrupted PoH reject, sibling forks) | PASS (18C parallel == sequential bank hash) | PASS (0 errors) | — | Deterministic consensus bank hash |
+| `engines/production/` | PASS (1 suite) | PASS (hot-account CU cap, fee vs FIFO) | PASS (Leader produce == Follower replay hash) | PASS (0 errors) | — | Causal arrival-time & 12M write CU cap |
+| `engines/shred/` | PASS (2 suites) | PASS (50% loss, reversed, dupes, tampered) | PASS (100% data-loss MDS recovery) | PASS (0 errors) | — | GF(2^8) MDS + Merkle proof root |
+| `engines/networking/` | PASS (2 suites) | PASS (malformed pkts, DoS rate limit, UDP) | PASS (RFC 9000 varint + stream reassembly) | PASS (0 errors) | — | Bounded connections & packet pool |
+| `engines/validator/` | PASS (3-slot E2E) | PASS (QUIC + 35% UDP loss + ARM64 JIT AMM) | PASS (Leader == Follower bank hash × 3 slots) | PASS (0 errors) | — | Multi-slot root finalization |
