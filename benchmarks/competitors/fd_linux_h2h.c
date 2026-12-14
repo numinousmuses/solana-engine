@@ -177,7 +177,7 @@ int main(void) {
         for (int t = 0; t < 11; ++t) {
             uint64_t t0 = now_ns();
             for (int i = 0; i < NB; ++i) {
-                fd_ed25519_verify_batch8(msgs, msg_szs, sigs, pubs, shas, 8, results);
+                fd_ed25519_verify_batch8(msgs, msg_szs, sigs, pubs, shas, results, 8);
             }
             sb[t] = (double)(now_ns() - t0) / (double)(NB * 8);
         }

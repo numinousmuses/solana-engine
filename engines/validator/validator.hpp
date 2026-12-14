@@ -14,11 +14,9 @@
 //     -> [Replay: Parallel PoH + Parallel DAG Execution + Accounts DB]
 //     -> Bit-Exact Consensus Bank Hash + Fork Vote / Root Finalization!
 //
-// Note: Honest engineering boundary (documented in LIMITATIONS.md):
-// This validator implements the complete local execution, PoH, shred/FEC,
-// QUIC/UDP ingress, replay, and local Tower-style fork voting pipeline.
-// Wide-area gossip discovery, snapshot streaming over HTTP, and mainnet
-// vote-program staking consensus are cleanly extensible on these interfaces.
+// See `full_validator.hpp` for the full multi-node validator daemon adding
+// UDP CRDS Gossip, Stake-Weighted LeaderSchedule, Tower BFT + Ghost ForkChoice,
+// persistent Blockstore + Repair, TCP/.tar.zst Snapshots, and HTTP JSON-RPC 2.0.
 // ============================================================================
 
 #include "accounts/accounts_db.hpp"

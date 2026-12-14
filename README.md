@@ -67,6 +67,5 @@ make bench-all
 - [`BENCHMARKS.md`](BENCHMARKS.md) — Continuously updated performance scorecard vs. Agave & Firedancer
 - [`CORRECTNESS.md`](CORRECTNESS.md) — Verification matrix, differential testing, and formal checks
 - [`EXPERIMENTS.md`](EXPERIMENTS.md) — Optimization log (hypotheses, before/after measurements, wins & rejections)
-- [`LIMITATIONS.md`](LIMITATIONS.md) — Honest accounting of platform constraints, open gaps, and theoretical ceilings
 - [`REFERENCES.md`](REFERENCES.md) — Pinned upstream commit hashes, verified source paths, and specs
-- [`STATUS.md`](STATUS.md) — Live engineering status and next milestones
+- [`STATUS.md`](STATUS.md) — Live engineering status and verified dual-architecture outcomes

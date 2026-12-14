@@ -71,14 +71,14 @@ fn run_workload(name: &str, asm: &str, init_amm: bool) {
         for _ in 0..2 {
             vm.registers = init_regs;
             vm.context().remaining = 10_000_000;
-            let _ = vm.execute_program(&executable, &mut ExecutionMode::Compiled, &mut call_frames);
+            let _ = vm.execute_program(&executable, &mut ExecutionMode::Jit, &mut call_frames);
         }
         let mut jit_ns = Vec::with_capacity(11);
         for _ in 0..11 {
             vm.registers = init_regs;
             vm.context().remaining = 10_000_000;
             let t0 = Instant::now();
-            let (_, r) = vm.execute_program(&executable, &mut ExecutionMode::Compiled, &mut call_frames);
+            let (_, r) = vm.execute_program(&executable, &mut ExecutionMode::Jit, &mut call_frames);
             let dt = t0.elapsed().as_nanos() as f64;
             assert!(r.is_ok());
             jit_ns.push(dt);

@@ -13,8 +13,9 @@
 //      128B-padded lock-free `SpscRing` — zero `malloc`, zero `memcpy`!
 //   2. **Batched OS Socket I/O (`UdpBatchSocket`)**:
 //      - On macOS/Darwin: non-blocking UDP + `kqueue` event batching.
-//      - On Linux: `#ifdef __linux__` `recvmmsg`/`sendmmsg` + `AF_XDP` UMEM
-//        ring hooks (clearly guarded & documented in LIMITATIONS.md).
+//      - On Linux: real `recvmmsg`/`sendmmsg` 64-packet batching + `AF_XDP`
+//        zero-copy UMEM & 4-ring (`FILL`/`COMP`/`RX`/`TX`) kernel-bypass driver
+//        (`af_xdp.{hpp,cpp}`) + OpenSSL 3 RFC 9001 TLS 1.3 QUIC (`quic_tls.{hpp,cpp}`).
 //   3. **RFC 9000 Solana TPU QUIC Framing + Stake-Weighted QoS (`QuicEngine`)**:
 //      - Canonical RFC 9000 1/2/4/8-byte variable-length integer codec.
 //      - Short-header & Long-header packet framing, connection table keyed by
