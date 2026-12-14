@@ -13,6 +13,8 @@ baselines/sbpf/target/
 baselines/firedancer/build/
 benchmarks/competitors/target/
 benchmarks/competitors/build/
+benchmarks/competitors/*/target/
+benchmarks/competitors/*/Cargo.lock
 
 # Profiling & temporary files
 *.perf
