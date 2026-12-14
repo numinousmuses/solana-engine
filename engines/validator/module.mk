@@ -12,6 +12,9 @@ VALIDATOR_SRCS := \
 	engines/validator/snapshot.cpp \
 	engines/validator/mainnet_snapshot.cpp \
 	engines/validator/rpc_server.cpp \
+	engines/validator/geyser_stream.cpp \
+	engines/validator/alpenglow_bft.cpp \
+	engines/validator/tile_supervisor.cpp \
 	engines/validator/full_validator.cpp
 
 VALIDATOR_OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(VALIDATOR_SRCS))
@@ -53,6 +56,10 @@ $(BUILD_DIR)/test_mainnet_parity: engines/validator/test_mainnet_parity.cpp $(AL
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $< $(ALL_ENGINE_LIBS) $(LD_FLAGS) $(SYS_LIBS) -o $@
 
+$(BUILD_DIR)/test_5x_pillars: engines/validator/test_5x_pillars.cpp $(ALL_ENGINE_LIBS)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $< $(ALL_ENGINE_LIBS) $(LD_FLAGS) $(SYS_LIBS) -o $@
+
 $(BUILD_DIR)/bench_validator: engines/validator/bench_validator.cpp $(ALL_ENGINE_LIBS)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $< $(ALL_ENGINE_LIBS) $(LD_FLAGS) $(SYS_LIBS) -o $@
@@ -60,13 +67,15 @@ $(BUILD_DIR)/bench_validator: engines/validator/bench_validator.cpp $(ALL_ENGINE
 .PHONY: solana-validator test-validator bench-validator
 solana-validator: $(BUILD_DIR)/solana-validator
 
-test-validator: $(BUILD_DIR)/test_validator $(BUILD_DIR)/test_cluster_validator $(BUILD_DIR)/test_mainnet_parity $(BUILD_DIR)/solana-validator
+test-validator: $(BUILD_DIR)/test_validator $(BUILD_DIR)/test_cluster_validator $(BUILD_DIR)/test_mainnet_parity $(BUILD_DIR)/test_5x_pillars $(BUILD_DIR)/solana-validator
 	@echo "--- Running test_validator ($(MODE)) ---"
 	@$(BUILD_DIR)/test_validator
 	@echo "--- Running test_cluster_validator ($(MODE)) ---"
 	@$(BUILD_DIR)/test_cluster_validator
 	@echo "--- Running test_mainnet_parity ($(MODE)) ---"
 	@$(BUILD_DIR)/test_mainnet_parity
+	@echo "--- Running test_5x_pillars ($(MODE)) ---"
+	@$(BUILD_DIR)/test_5x_pillars
 
 bench-validator: $(BUILD_DIR)/bench_validator
 	@echo "--- Running bench_validator ($(MODE)) ---"
