@@ -4,7 +4,9 @@
 
 MODULES += accounts
 
-ACCOUNTS_SRCS := engines/accounts/accounts_db.cpp
+ACCOUNTS_SRCS := \
+	engines/accounts/accounts_db.cpp \
+	engines/accounts/io_uring_storage.cpp
 ACCOUNTS_OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(ACCOUNTS_SRCS))
 ACCOUNTS_LIB  := $(BUILD_DIR)/libsolana_accounts.a
 

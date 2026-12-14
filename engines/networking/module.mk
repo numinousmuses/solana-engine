@@ -4,7 +4,10 @@
 
 MODULES += networking
 
-NETWORKING_SRCS := engines/networking/networking_engine.cpp
+NETWORKING_SRCS := \
+	engines/networking/networking_engine.cpp \
+	engines/networking/af_xdp.cpp \
+	engines/networking/quic_tls.cpp
 NETWORKING_OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(NETWORKING_SRCS))
 NETWORKING_LIB  := $(BUILD_DIR)/libsolana_networking.a
 

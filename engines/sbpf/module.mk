@@ -6,7 +6,9 @@ MODULES += sbpf
 
 SBPF_SRCS := \
 	engines/sbpf/sbpf_interpreter.cpp \
-	engines/sbpf/sbpf_jit_arm64.cpp
+	engines/sbpf/sbpf_jit_arm64.cpp \
+	engines/sbpf/sbpf_jit_x86_64.cpp \
+	engines/sbpf/elf_loader.cpp
 
 SBPF_OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(SBPF_SRCS))
 SBPF_LIB  := $(BUILD_DIR)/libsolana_sbpf.a

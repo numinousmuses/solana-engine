@@ -174,6 +174,30 @@ std::size_t UdpBatchSocket::send_batch_ipv4(std::uint32_t dst_ipv4,
     dst.sin_addr.s_addr = htonl(dst_ipv4);
 
     std::size_t sent = 0;
+#if defined(__linux__)
+    // Real Linux sendmmsg(): transmits up to 64 UDP datagrams in ONE syscall!
+    constexpr std::size_t kBatch = 64;
+    struct ::mmsghdr msgs[kBatch];
+    struct ::iovec   iovs[kBatch];
+    while (sent < count) {
+        const std::size_t chunk = std::min<std::size_t>(count - sent, kBatch);
+        for (std::size_t i = 0; i < chunk; ++i) {
+            const PacketSlot& p = slots[indices[sent + i]];
+            iovs[i].iov_base = const_cast<std::uint8_t*>(p.data.data());
+            iovs[i].iov_len  = p.len;
+            std::memset(&msgs[i], 0, sizeof(msgs[i]));
+            msgs[i].msg_hdr.msg_name    = &dst;
+            msgs[i].msg_hdr.msg_namelen = sizeof(dst);
+            msgs[i].msg_hdr.msg_iov     = &iovs[i];
+            msgs[i].msg_hdr.msg_iovlen  = 1;
+        }
+        int r = ::sendmmsg(fd_, msgs, static_cast<unsigned int>(chunk), MSG_DONTWAIT);
+        if (r <= 0) break;
+        sent += static_cast<std::size_t>(r);
+        if (static_cast<std::size_t>(r) < chunk) break;
+    }
+    return sent;
+#else
     for (std::size_t i = 0; i < count; ++i) {
         const PacketSlot& p = slots[indices[i]];
         ssize_t r = ::sendto(fd_, p.data.data(), p.len, 0,
@@ -185,6 +209,7 @@ std::size_t UdpBatchSocket::send_batch_ipv4(std::uint32_t dst_ipv4,
         ++sent;
     }
     return sent;
+#endif
 }
 
 std::size_t UdpBatchSocket::recv_batch(PacketSlot* slots,
@@ -192,6 +217,38 @@ std::size_t UdpBatchSocket::recv_batch(PacketSlot* slots,
                                        std::size_t max_count) noexcept {
     if (fd_ < 0 || max_count == 0) return 0;
     std::size_t recvd = 0;
+#if defined(__linux__)
+    // Real Linux recvmmsg(): drains up to 64 UDP datagrams in ONE syscall!
+    constexpr std::size_t kBatch = 64;
+    struct ::mmsghdr  msgs[kBatch];
+    struct ::iovec    iovs[kBatch];
+    struct sockaddr_in srcs[kBatch];
+    while (recvd < max_count) {
+        const std::size_t chunk = std::min<std::size_t>(max_count - recvd, kBatch);
+        for (std::size_t i = 0; i < chunk; ++i) {
+            PacketSlot& p = slots[dst_indices[recvd + i]];
+            iovs[i].iov_base = p.data.data();
+            iovs[i].iov_len  = MAX_PACKET_BYTES;
+            std::memset(&srcs[i], 0, sizeof(srcs[i]));
+            std::memset(&msgs[i], 0, sizeof(msgs[i]));
+            msgs[i].msg_hdr.msg_name    = &srcs[i];
+            msgs[i].msg_hdr.msg_namelen = sizeof(srcs[i]);
+            msgs[i].msg_hdr.msg_iov     = &iovs[i];
+            msgs[i].msg_hdr.msg_iovlen  = 1;
+        }
+        int r = ::recvmmsg(fd_, msgs, static_cast<unsigned int>(chunk), MSG_DONTWAIT, nullptr);
+        if (r <= 0) break;
+        for (int i = 0; i < r; ++i) {
+            PacketSlot& p = slots[dst_indices[recvd + static_cast<std::size_t>(i)]];
+            p.len      = static_cast<std::uint16_t>(msgs[i].msg_len);
+            p.src_ipv4 = ntohl(srcs[i].sin_addr.s_addr);
+            p.src_port = ntohs(srcs[i].sin_port);
+        }
+        recvd += static_cast<std::size_t>(r);
+        if (static_cast<std::size_t>(r) < chunk) break;
+    }
+    return recvd;
+#else
     for (std::size_t i = 0; i < max_count; ++i) {
         PacketSlot& p = slots[dst_indices[i]];
         sockaddr_in src{};
@@ -208,6 +265,7 @@ std::size_t UdpBatchSocket::recv_batch(PacketSlot* slots,
         ++recvd;
     }
     return recvd;
+#endif
 }
 
 } // namespace solana::net

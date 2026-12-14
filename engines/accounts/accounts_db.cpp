@@ -13,6 +13,8 @@
 
 #if defined(__ARM_NEON)
 #include <arm_neon.h>
+#elif defined(__SSE2__) || defined(__AVX2__)
+#include <immintrin.h>
 #endif
 
 namespace solana::accounts {
@@ -67,6 +69,14 @@ void AccountsLtHash::add_inplace(const AccountsLtHash& other) noexcept {
         vst1q_u16(&limbs[i + 16], vaddq_u16(vld1q_u16(&limbs[i + 16]), vld1q_u16(&other.limbs[i + 16])));
         vst1q_u16(&limbs[i + 24], vaddq_u16(vld1q_u16(&limbs[i + 24]), vld1q_u16(&other.limbs[i + 24])));
     }
+#elif defined(__AVX2__)
+    // 4× unrolled AVX2 `_mm256_add_epi16`: processes 64 uint16 lanes (128B) per iter!
+    for (std::size_t i = 0; i < kLanes; i += 64) {
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(&limbs[i + 0]),  _mm256_add_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(&limbs[i + 0])),  _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&other.limbs[i + 0]))));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(&limbs[i + 16]), _mm256_add_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(&limbs[i + 16])), _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&other.limbs[i + 16]))));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(&limbs[i + 32]), _mm256_add_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(&limbs[i + 32])), _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&other.limbs[i + 32]))));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(&limbs[i + 48]), _mm256_add_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(&limbs[i + 48])), _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&other.limbs[i + 48]))));
+    }
 #else
     for (std::size_t i = 0; i < kLanes; ++i) limbs[i] = static_cast<std::uint16_t>(limbs[i] + other.limbs[i]);
 #endif
@@ -79,6 +89,13 @@ void AccountsLtHash::sub_inplace(const AccountsLtHash& other) noexcept {
         vst1q_u16(&limbs[i + 8],  vsubq_u16(vld1q_u16(&limbs[i + 8]),  vld1q_u16(&other.limbs[i + 8])));
         vst1q_u16(&limbs[i + 16], vsubq_u16(vld1q_u16(&limbs[i + 16]), vld1q_u16(&other.limbs[i + 16])));
         vst1q_u16(&limbs[i + 24], vsubq_u16(vld1q_u16(&limbs[i + 24]), vld1q_u16(&other.limbs[i + 24])));
+    }
+#elif defined(__AVX2__)
+    for (std::size_t i = 0; i < kLanes; i += 64) {
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(&limbs[i + 0]),  _mm256_sub_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(&limbs[i + 0])),  _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&other.limbs[i + 0]))));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(&limbs[i + 16]), _mm256_sub_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(&limbs[i + 16])), _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&other.limbs[i + 16]))));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(&limbs[i + 32]), _mm256_sub_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(&limbs[i + 32])), _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&other.limbs[i + 32]))));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(&limbs[i + 48]), _mm256_sub_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(&limbs[i + 48])), _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&other.limbs[i + 48]))));
     }
 #else
     for (std::size_t i = 0; i < kLanes; ++i) limbs[i] = static_cast<std::uint16_t>(limbs[i] - other.limbs[i]);
@@ -175,6 +192,12 @@ inline std::uint64_t neon_match_mask(const std::uint8_t* ctrl_group, std::uint8_
     uint8x8_t  res   = vshrn_n_u16(vreinterpretq_u16_u8(eq), 4);
     return vget_lane_u64(vreinterpret_u64_u8(res), 0);
 }
+#elif defined(__SSE2__)
+inline std::uint32_t sse2_match_mask(const std::uint8_t* ctrl_group, std::uint8_t tag) noexcept {
+    __m128i group = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ctrl_group));
+    __m128i eq    = _mm_cmpeq_epi8(group, _mm_set1_epi8(static_cast<char>(tag)));
+    return static_cast<std::uint32_t>(_mm_movemask_epi8(eq));
+}
 #endif
 
 } // namespace
@@ -253,6 +276,17 @@ std::size_t AccountsDb::Shard::find_slot(const Pubkey& key, std::uint64_t hash) 
         }
         // If any slot in this 16-byte group is EMPTY (0x80), key cannot exist further!
         if (neon_match_mask(ctrl + g, kCtrlEmpty) != 0) [[likely]] {
+            return capacity;
+        }
+#elif defined(__SSE2__)
+        std::uint32_t m = sse2_match_mask(ctrl + g, h2);
+        while (m != 0) {
+            std::size_t lane = static_cast<std::size_t>(std::countr_zero(m));
+            std::size_t idx  = (g + lane) & mask;
+            if (keys[idx] == key) [[likely]] return idx;
+            m &= (m - 1);
+        }
+        if (sse2_match_mask(ctrl + g, kCtrlEmpty) != 0) [[likely]] {
             return capacity;
         }
 #else

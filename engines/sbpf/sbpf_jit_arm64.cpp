@@ -923,8 +923,8 @@ VmResult JitProgram::execute(MemoryTable& mem,
     return {err, (err == VmError::Ok) ? ctx.return_value : 0ULL, consumed, ctx.cu_remaining};
 }
 
-#else
-// Non-ARM64 fallback stub (clean compilation on x86_64 until x86_64 backend is wired)
+#elif !defined(__x86_64__) && !defined(_M_X64)
+// Fallback stub for architectures other than ARM64 and x86_64
 JitProgram::~JitProgram() = default;
 JitProgram::JitProgram(JitProgram&&) noexcept = default;
 JitProgram& JitProgram::operator=(JitProgram&&) noexcept = default;

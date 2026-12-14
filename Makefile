@@ -64,7 +64,7 @@ endif
 ifeq ($(UNAME_S),Darwin)
   SYS_LIBS := -lpthread
 else
-  SYS_LIBS := -lpthread -ldl -lrt
+  SYS_LIBS := -lpthread -ldl -lrt -luring -lzstd -lssl -lcrypto -lsecp256k1
 endif
 
 CXXFLAGS := $(CXXFLAGS_BASE) $(OPT_FLAGS) $(INCLUDES) -MMD -MP

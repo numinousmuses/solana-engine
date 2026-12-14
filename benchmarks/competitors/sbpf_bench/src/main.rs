@@ -13,7 +13,7 @@ fn run_workload(name: &str, asm: &str, init_amm: bool) {
     let config = Config::default();
     let max_depth = config.max_call_depth;
     let loader = Arc::new(BuiltinProgram::<TestContextObject>::new_loader(config));
-    let executable = assemble::<TestContextObject>(asm, loader).expect("assemble failed");
+    let mut executable = assemble::<TestContextObject>(asm, loader).expect("assemble failed");
     executable.verify::<RequisiteVerifier>().expect("verify failed");
 
     let mut input = vec![0u8; 4096];
@@ -61,9 +61,38 @@ fn run_workload(name: &str, asm: &str, init_amm: bool) {
     let ns_per_insn = med_ns / (ic as f64);
     let mips = (ic as f64) * 1e3 / med_ns;
     println!(
-        "Agave solana-sbpf {:18} | {:7.2} ns/insn | {:9.2} MIPS | insns={} (n=11)",
+        "Agave solana-sbpf [Interp] {:15} | {:7.2} ns/insn | {:9.2} MIPS | insns={} (n=11)",
         name, ns_per_insn, mips, ic
     );
+
+    #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
+    {
+        executable.jit_compile().expect("Agave x86_64 jit_compile failed");
+        for _ in 0..2 {
+            vm.registers = init_regs;
+            vm.context().remaining = 10_000_000;
+            let _ = vm.execute_program(&executable, &mut ExecutionMode::Compiled, &mut call_frames);
+        }
+        let mut jit_ns = Vec::with_capacity(11);
+        for _ in 0..11 {
+            vm.registers = init_regs;
+            vm.context().remaining = 10_000_000;
+            let t0 = Instant::now();
+            let (_, r) = vm.execute_program(&executable, &mut ExecutionMode::Compiled, &mut call_frames);
+            let dt = t0.elapsed().as_nanos() as f64;
+            assert!(r.is_ok());
+            jit_ns.push(dt);
+        }
+        jit_ns.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let jmed = jit_ns[5];
+        println!(
+            "Agave solana-sbpf [x64JIT] {:15} | {:7.2} ns/insn | {:9.2} MIPS | insns={} (n=11)",
+            name,
+            jmed / (ic as f64),
+            (ic as f64) * 1e3 / jmed,
+            ic
+        );
+    }
 }
 
 fn main() {
