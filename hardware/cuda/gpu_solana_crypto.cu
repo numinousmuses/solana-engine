@@ -120,12 +120,20 @@ __device__ __forceinline__ uint8_t d_gf256_mul(uint8_t a, uint8_t b) {
 }
 
 // Each thread encodes 1 byte column across all 32 parity shreds of 1 FEC set!
+// Grid = (num_fecs * 4), Block = 256 -> 1024 byte columns per FEC set, with
+// low register pressure so occupancy is high on every SM!
 __global__ void gpu_gf256_rs_encode_kernel(const uint8_t* __restrict__ data_fecs,
                                            uint8_t* __restrict__ parity_fecs,
                                            const uint8_t* __restrict__ cauchy_mat,
                                            uint32_t num_fecs) {
-    uint32_t fec = blockIdx.x;
-    uint32_t col = threadIdx.x; // 0..1023 (1024B shred)
+    __shared__ uint8_t s_mat[32 * 32];
+    for (uint32_t i = threadIdx.x; i < 1024; i += blockDim.x) {
+        s_mat[i] = cauchy_mat[i];
+    }
+    __syncthreads();
+
+    uint32_t fec = blockIdx.x >> 2;
+    uint32_t col = ((blockIdx.x & 3U) << 8) + threadIdx.x; // 0..1023 (1024B shred)
     if (fec >= num_fecs) return;
 
     const uint8_t* dbase = data_fecs + (size_t)fec * 32 * 1024 + col;
@@ -137,13 +145,25 @@ __global__ void gpu_gf256_rs_encode_kernel(const uint8_t* __restrict__ data_fecs
 
     for (int p = 0; p < 32; ++p) {
         uint8_t acc = 0;
-        const uint8_t* row = cauchy_mat + p * 32;
+        const uint8_t* row = s_mat + p * 32;
         #pragma unroll
         for (int r = 0; r < 32; ++r) {
             acc ^= d_gf256_mul(dcol[r], row[r]);
         }
         pbase[p * 1024] = acc;
     }
+}
+
+static uint8_t cpu_gf256_mul(uint8_t a, uint8_t b) {
+    uint8_t p = 0;
+    for (int i = 0; i < 8; ++i) {
+        if (b & 1) p ^= a;
+        uint8_t hi = a & 0x80;
+        a <<= 1;
+        if (hi) a ^= 0x1D;
+        b >>= 1;
+    }
+    return p;
 }
 
 // Host golden SHA-256 for bit-exact verification
@@ -202,6 +222,7 @@ int main() {
 
         // Warmup + bit-exact check against CPU!
         gpu_sha256_poh_verify_kernel<<<CHAINS / 256, 256>>>(d_in, d_out, CHAINS, STEPS);
+        CUDA_CHECK(cudaGetLastError());
         CUDA_CHECK(cudaDeviceSynchronize());
         CUDA_CHECK(cudaMemcpy(h_out.data(), d_out, h_out.size() * sizeof(uint32_t), cudaMemcpyDeviceToHost));
         for (uint32_t c = 0; c < 16; ++c) {
@@ -218,6 +239,7 @@ int main() {
         CUDA_CHECK(cudaEventRecord(ev0));
         for (int r = 0; r < 10; ++r) {
             gpu_sha256_poh_verify_kernel<<<CHAINS / 256, 256>>>(d_in, d_out, CHAINS, STEPS);
+            CUDA_CHECK(cudaGetLastError());
         }
         CUDA_CHECK(cudaEventRecord(ev1));
         CUDA_CHECK(cudaEventSynchronize(ev1));
@@ -236,7 +258,10 @@ int main() {
     {
         constexpr uint32_t FECS = 1024;
         const size_t bytes = (size_t)FECS * 32 * 1024;
-        std::vector<uint8_t> h_data(bytes, 0x5A), h_mat(32 * 32, 0x13);
+        std::vector<uint8_t> h_data(bytes), h_par(bytes, 0), h_mat(32 * 32);
+        for (size_t i = 0; i < bytes; ++i) h_data[i] = static_cast<uint8_t>((i * 131U + 17U) & 0xFFU);
+        for (size_t i = 0; i < 1024; ++i)  h_mat[i]  = static_cast<uint8_t>(((i * 37U + 7U) % 255U) + 1U);
+
         uint8_t *d_data = nullptr, *d_par = nullptr, *d_mat = nullptr;
         CUDA_CHECK(cudaMalloc(&d_data, bytes));
         CUDA_CHECK(cudaMalloc(&d_par,  bytes));
@@ -248,12 +273,33 @@ int main() {
         CUDA_CHECK(cudaEventCreate(&ev0));
         CUDA_CHECK(cudaEventCreate(&ev1));
 
-        gpu_gf256_rs_encode_kernel<<<FECS, 1024>>>(d_data, d_par, d_mat, FECS);
+        // Warmup + bit-exact check against CPU!
+        gpu_gf256_rs_encode_kernel<<<FECS * 4, 256>>>(d_data, d_par, d_mat, FECS);
+        CUDA_CHECK(cudaGetLastError());
         CUDA_CHECK(cudaDeviceSynchronize());
+        CUDA_CHECK(cudaMemcpy(h_par.data(), d_par, bytes, cudaMemcpyDeviceToHost));
+        for (uint32_t fec = 0; fec < 4; ++fec) {
+            for (uint32_t col = 0; col < 64; ++col) {
+                for (int p = 0; p < 32; ++p) {
+                    uint8_t acc = 0;
+                    for (int r = 0; r < 32; ++r) {
+                        acc ^= cpu_gf256_mul(h_data[(size_t)fec * 32 * 1024 + (size_t)r * 1024 + col],
+                                             h_mat[(size_t)p * 32 + (size_t)r]);
+                    }
+                    uint8_t got = h_par[(size_t)fec * 32 * 1024 + (size_t)p * 1024 + col];
+                    if (got != acc) {
+                        std::fprintf(stderr, "RS GPU mismatch at fec=%u col=%u p=%d (got=0x%02x exp=0x%02x)\n",
+                                     fec, col, p, got, acc);
+                        return 1;
+                    }
+                }
+            }
+        }
 
         CUDA_CHECK(cudaEventRecord(ev0));
         for (int r = 0; r < 10; ++r) {
-            gpu_gf256_rs_encode_kernel<<<FECS, 1024>>>(d_data, d_par, d_mat, FECS);
+            gpu_gf256_rs_encode_kernel<<<FECS * 4, 256>>>(d_data, d_par, d_mat, FECS);
+            CUDA_CHECK(cudaGetLastError());
         }
         CUDA_CHECK(cudaEventRecord(ev1));
         CUDA_CHECK(cudaEventSynchronize(ev1));
@@ -262,7 +308,7 @@ int main() {
         double total_shreds = 10.0 * (double)FECS * 64.0;
         double mshreds_s = total_shreds / ((double)ms * 1e3);
         double gb_s = (10.0 * (double)bytes) / ((double)ms * 1e6);
-        std::printf("[GPU PASS] RS 32+32 Encode:    %.3f ms for 655k shreds  -> %.2f M shreds/s (%.2f GB/s parity!)\n",
+        std::printf("[GPU PASS] RS 32+32 Encode:    %.3f ms for 655k shreds  -> %.2f M shreds/s (%.2f GB/s parity, BIT-EXACT!)\n",
                     ms, mshreds_s, gb_s);
 
         cudaFree(d_data); cudaFree(d_par); cudaFree(d_mat);
