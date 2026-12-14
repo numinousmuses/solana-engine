@@ -4,7 +4,9 @@
 
 MODULES += execution
 
-EXECUTION_SRCS := engines/execution/execution_engine.cpp
+EXECUTION_SRCS := \
+	engines/execution/execution_engine.cpp \
+	engines/execution/mainnet_programs.cpp
 EXECUTION_OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(EXECUTION_SRCS))
 EXECUTION_LIB  := $(BUILD_DIR)/libsolana_execution.a
 

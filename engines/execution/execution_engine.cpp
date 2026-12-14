@@ -3,6 +3,7 @@
 // ============================================================================
 
 #include "execution_engine.hpp"
+#include "mainnet_programs.hpp"
 
 #include <cstring>
 
@@ -318,6 +319,20 @@ TxError ExecutionEngine::dispatch_instruction(InvokeContext& ctx,
     }
     if (program_id == programs::SPL_TOKEN_PROGRAM) {
         return exec_spl_token_program(ctx, acct_indices, ix_data);
+    }
+    // Check mainnet native programs & signature precompiles (Vote, Stake, ALT,
+    // BPF Upgradeable Loader, Ed25519, Secp256k1, Secp256r1)
+    {
+        NativeAccountRef refs[64];
+        const std::size_t n = std::min<std::size_t>(acct_indices.size(), 64);
+        for (std::size_t i = 0; i < n; ++i) {
+            auto& la = (*ctx.accounts)[acct_indices[i]];
+            refs[i] = NativeAccountRef{&la.key, &la.acc, la.is_signer, la.is_writable, &la.modified};
+        }
+        if (auto mres = try_dispatch_mainnet_program(
+                program_id, std::span<NativeAccountRef>(refs, n), ix_data, ctx.cu_remaining, cache_)) {
+            return *mres;
+        }
     }
     auto prog = cache_.lookup(program_id);
     if (!prog) return TxError::ProgramNotFound;

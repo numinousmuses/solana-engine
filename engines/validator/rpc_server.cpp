@@ -3,6 +3,7 @@
 // ============================================================================
 
 #include "rpc_server.hpp"
+#include "primitives/base58.hpp"
 
 #include <arpa/inet.h>
 #include <cstring>
@@ -33,12 +34,21 @@ std::optional<std::vector<std::uint8_t>> parse_hex(std::string_view hex) {
     return out;
 }
 
-std::optional<Pubkey> parse_pubkey_hex(std::string_view hex) {
-    auto b = parse_hex(hex);
-    if (!b || b->size() != 32) return std::nullopt;
-    Pubkey pk;
-    std::memcpy(pk.data(), b->data(), 32);
-    return pk;
+std::optional<Pubkey> parse_pubkey_any(std::string_view s) {
+    return parse_pubkey_flexible(s);
+}
+
+std::optional<std::vector<std::uint8_t>> parse_tx_payload(std::string_view s, std::string_view req_body) {
+    if (req_body.find("\"base64\"") != std::string_view::npos) {
+        return base64_decode(s);
+    }
+    if (req_body.find("\"base58\"") != std::string_view::npos) {
+        return base58_decode(s);
+    }
+    // Auto-detect: try hex first if even length & all hex chars, then Base64, then Base58
+    if (auto h = parse_hex(s)) return h;
+    if (auto b64 = base64_decode(s)) return b64;
+    return base58_decode(s);
 }
 
 // Lightweight JSON helpers for JSON-RPC 2.0 parsing (zero external JSON deps!)
@@ -200,12 +210,12 @@ std::string JsonRpcServer::handle_json_rpc(std::string_view req) const {
         Hash bh = cbs_.get_latest_blockhash ? cbs_.get_latest_blockhash() : Hash{};
         Slot s  = cbs_.get_slot ? cbs_.get_slot() : 0;
         return json_ok(id, "{\"context\":{\"slot\":" + std::to_string(s) +
-                           "},\"value\":{\"blockhash\":\"" + bh.to_hex() +
+                           "},\"value\":{\"blockhash\":\"" + pubkey_to_base58(bh) +
                            "\",\"lastValidBlockHeight\":" + std::to_string(s + 150) + "}}");
     }
     if (method == "getBalance") {
-        auto pk = parse_pubkey_hex(extract_param_string(req, 0));
-        if (!pk) return json_err(id, -32602, "Invalid pubkey hex");
+        auto pk = parse_pubkey_any(extract_param_string(req, 0));
+        if (!pk) return json_err(id, -32602, "Invalid pubkey (Base58 or hex)");
         Lamports lam = (cbs_.get_balance && cbs_.get_balance(*pk).has_value())
                            ? cbs_.get_balance(*pk).value() : 0;
         Slot s = cbs_.get_slot ? cbs_.get_slot() : 0;
@@ -213,8 +223,8 @@ std::string JsonRpcServer::handle_json_rpc(std::string_view req) const {
                            "},\"value\":" + std::to_string(lam) + "}");
     }
     if (method == "getAccountInfo") {
-        auto pk = parse_pubkey_hex(extract_param_string(req, 0));
-        if (!pk) return json_err(id, -32602, "Invalid pubkey hex");
+        auto pk = parse_pubkey_any(extract_param_string(req, 0));
+        if (!pk) return json_err(id, -32602, "Invalid pubkey (Base58 or hex)");
         std::string info = cbs_.get_account_info_json ? cbs_.get_account_info_json(*pk) : "null";
         return json_ok(id, info);
     }
@@ -225,14 +235,14 @@ std::string JsonRpcServer::handle_json_rpc(std::string_view req) const {
         return json_ok(id, cbs_.get_cluster_nodes_json ? cbs_.get_cluster_nodes_json() : "[]");
     }
     if (method == "sendTransaction") {
-        auto bytes = parse_hex(extract_param_string(req, 0));
-        if (!bytes || !cbs_.send_transaction) return json_err(id, -32602, "Invalid transaction hex");
-        auto sig_hex = cbs_.send_transaction(*bytes);
-        if (!sig_hex) return json_err(id, -32002, "Transaction rejected");
-        return json_ok(id, "\"" + *sig_hex + "\"");
+        auto bytes = parse_tx_payload(extract_param_string(req, 0), req);
+        if (!bytes || !cbs_.send_transaction) return json_err(id, -32602, "Invalid transaction encoding (base64/base58/hex)");
+        auto sig_str = cbs_.send_transaction(*bytes);
+        if (!sig_str) return json_err(id, -32002, "Transaction rejected");
+        return json_ok(id, "\"" + *sig_str + "\"");
     }
     if (method == "requestAirdrop") {
-        auto pk  = parse_pubkey_hex(extract_param_string(req, 0));
+        auto pk  = parse_pubkey_any(extract_param_string(req, 0));
         auto lam = extract_param_u64(req, 1);
         if (!pk || !lam || !cbs_.request_airdrop) return json_err(id, -32602, "Invalid airdrop params");
         if (!cbs_.request_airdrop(*pk, *lam)) return json_err(id, -32000, "Airdrop disabled");
