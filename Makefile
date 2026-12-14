@@ -67,7 +67,7 @@ else
   SYS_LIBS := -lpthread -ldl -lrt
 endif
 
-CXXFLAGS := $(CXXFLAGS_BASE) $(OPT_FLAGS) $(INCLUDES)
+CXXFLAGS := $(CXXFLAGS_BASE) $(OPT_FLAGS) $(INCLUDES) -MMD -MP
 BUILD_DIR := build/$(MODE)
 
 # Module registry (populated incrementally as each subsystem is built & verified).

@@ -4,7 +4,7 @@ Correctness is non-negotiable. Every engine must pass unit, property, adversaria
 
 | Module | Unit Tests | Property / Fuzz | Differential vs Reference | ASan + UBSan | TSan | Formal / Invariant Proof |
 |---|---|---|---|---|---|---|
-| `common/` (crypto, wire, rings) | Pending | Pending | RFC 8032 / NIST SHA-256 | Pending | Pending | SPSC linearization proof |
+| `common/` (crypto, wire, rings) | PASS (4 suites) | PASS (65k compact-u16, 200k ring stress) | PASS (NIST FIPS 180-4, RFC 8032 TV1-3) | PASS (0 errors) | PASS (0 races) | SPSC + Boehm SeqLock |
 | `engines/sbpf/` | Pending | Pending | Interp vs JIT + `anza-xyz/sbpf` | Pending | Pending | Verifier CFG / CU bounds |
 | `engines/accounts/` | Pending | Pending | Sequential reference model | Pending | Pending | MVCC fork-visibility invariant |
 | `engines/scheduler/` | Pending | Pending | Sequential exec equivalence | Pending | Pending | Conflict-freedom invariant |

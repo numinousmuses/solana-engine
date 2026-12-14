@@ -1,0 +1,81 @@
+{
+  "benchmarks": [
+    {
+      "name": "PoH sequential SHA256-32 (ARMv8 hw)",
+      "trials": 11,
+      "ns_per_op": 57.7196,
+      "ops_per_sec": 17325143.39,
+      "gb_per_sec": 0.5544,
+      "median_ns": 5771958.0000,
+      "p95_ns": 6661270.5000,
+      "p99_ns": 6896820.5000,
+      "ci95_ns": 573750.3458
+    },
+    {
+      "name": "PoH 4-way interleaved (1 core)",
+      "trials": 11,
+      "ns_per_op": 49.0779,
+      "ops_per_sec": 20375761.65,
+      "gb_per_sec": 0.6520,
+      "median_ns": 9815584.0000,
+      "p95_ns": 15430188.0000,
+      "p99_ns": 15874604.8000,
+      "ci95_ns": 2195495.6612
+    },
+    {
+      "name": "PoH full-slot verify (64 ticks, all cores)",
+      "trials": 11,
+      "ns_per_op": 13.9840,
+      "ops_per_sec": 71510239.95,
+      "gb_per_sec": 2.2883,
+      "median_ns": 11187209.0000,
+      "p95_ns": 13227521.0000,
+      "p99_ns": 13398637.8000,
+      "ci95_ns": 1025923.8283
+    },
+    {
+      "name": "Ed25519 single verify (1 core)",
+      "trials": 9,
+      "ns_per_op": 69421.8750,
+      "ops_per_sec": 14404.68,
+      "gb_per_sec": 0.0000,
+      "median_ns": 4443000.0000,
+      "p95_ns": 8393708.4000,
+      "p99_ns": 9090508.0800,
+      "ci95_ns": 1237618.9316
+    },
+    {
+      "name": "Ed25519 batch-64 verify (1 core, Straus)",
+      "trials": 9,
+      "ns_per_op": 56427.7344,
+      "ops_per_sec": 17721.78,
+      "gb_per_sec": 0.0000,
+      "median_ns": 3611375.0000,
+      "p95_ns": 4544574.6000,
+      "p99_ns": 4746147.7200,
+      "ci95_ns": 454769.2005
+    },
+    {
+      "name": "TransactionView zero-copy parse",
+      "trials": 11,
+      "ns_per_op": 29.3475,
+      "ops_per_sec": 34074452.68,
+      "gb_per_sec": 7.3260,
+      "median_ns": 2934750.0000,
+      "p95_ns": 3742312.5000,
+      "p99_ns": 3785762.5000,
+      "ci95_ns": 453079.3198
+    },
+    {
+      "name": "SpscRing batch-64 push+pop",
+      "trials": 11,
+      "ns_per_op": 0.6152,
+      "ops_per_sec": 1625566090.69,
+      "gb_per_sec": 0.0000,
+      "median_ns": 393709.0000,
+      "p95_ns": 696021.0000,
+      "p99_ns": 845037.8000,
+      "ci95_ns": 87110.7584
+    }
+  ]
+}
