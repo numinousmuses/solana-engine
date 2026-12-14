@@ -1,0 +1,37 @@
+{
+  "benchmarks": [
+    {
+      "name": "Zero-Copy Ring + Classifier (1228B)",
+      "trials": 11,
+      "ns_per_op": 2.3177,
+      "ops_per_sec": 431461643.73,
+      "gb_per_sec": 529.8349,
+      "median_ns": 296666.0000,
+      "p95_ns": 348708.5000,
+      "p99_ns": 357175.3000,
+      "ci95_ns": 13291.5074
+    },
+    {
+      "name": "QUIC Short-Header Stream Parse (256B)",
+      "trials": 11,
+      "ns_per_op": 17.7743,
+      "ops_per_sec": 56261139.60,
+      "gb_per_sec": 15.3593,
+      "median_ns": 910042.0000,
+      "p95_ns": 965916.5000,
+      "p99_ns": 973183.3000,
+      "ci95_ns": 76291.6658
+    },
+    {
+      "name": "OS Loopback UDP Send+Recv (1228B)",
+      "trials": 9,
+      "ns_per_op": 8673.8072,
+      "ops_per_sec": 115289.63,
+      "gb_per_sec": 0.1416,
+      "median_ns": 138780916.0000,
+      "p95_ns": 146718449.6000,
+      "p99_ns": 150774222.7200,
+      "ci95_ns": 3229860.0856
+    }
+  ]
+}
