@@ -109,9 +109,9 @@ private:
     std::optional<Pubkey> peer_pubkey_{};
     std::string          alpn_{"solana-tpu"};
     // Portable fallback handshake state when OpenSSL headers are unavailable
-    std::array<std::uint8_t, 32> local_nonce_{};
-    std::array<std::uint8_t, 32> peer_nonce_{};
-    bool                         sent_hello_{false};
+    [[maybe_unused]] std::array<std::uint8_t, 32> local_nonce_{};
+    [[maybe_unused]] std::array<std::uint8_t, 32> peer_nonce_{};
+    [[maybe_unused]] bool                         sent_hello_{false};
 };
 
 } // namespace solana::net

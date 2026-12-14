@@ -986,6 +986,9 @@ JitProgram JitProgram::compile(const VerifiedProgram& prog, JitOptLevel opt) {
     return out;
 }
 
+#if defined(__clang__)
+__attribute__((no_sanitize("function")))
+#endif
 VmResult JitProgram::execute(MemoryTable& mem,
                              const SyscallRegistry& syscalls,
                              std::uint64_t cu_budget,

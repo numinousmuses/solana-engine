@@ -467,8 +467,9 @@ void test_linux_io_uring_and_af_xdp() {
     std::string tmp_path = "/tmp/solana_io_uring_test_" + std::to_string(::getpid()) + ".bin";
     IoUringAccountTier tier(64);
     CHECK(tier.open(tmp_path, 4 * 1024 * 1024));
+    const bool uring_ok = tier.using_io_uring();
 #if defined(__linux__)
-    CHECK(tier.using_io_uring());
+    CHECK(uring_ok);
 #endif
     std::vector<DiskWriteBatchItem> batch;
     std::vector<std::vector<std::uint8_t>> payloads(32);
@@ -506,7 +507,7 @@ void test_linux_io_uring_and_af_xdp() {
     CHECK(xdp_ok && xdp_umem);
 #endif
     std::printf("[PASS] test_linux_io_uring_and_af_xdp (io_uring=%s, af_xdp_umem=%s)\n",
-                tier.using_io_uring() ? "active" : "portable-pwrite",
+                uring_ok ? "active" : "portable-pwrite",
                 xdp_umem ? "kernel-4ring-mmap" : "portable-udp");
 }
 

@@ -408,7 +408,7 @@ bool QuicTlsEndpoint::step_handshake(std::span<const std::uint8_t> incoming_cryp
     }
 
     // Drain any TLS 1.3 handshake records produced into outgoing QUIC CRYPTO buffer
-    int pending = BIO_ctrl_pending(wbio);
+    const int pending = static_cast<int>(BIO_ctrl_pending(wbio));
     if (pending > 0) {
         outgoing_crypto.resize(static_cast<std::size_t>(pending));
         int got = BIO_read(wbio, outgoing_crypto.data(), pending);
