@@ -1,0 +1,59 @@
+{
+  "benchmarks": [
+    {
+      "name": "ReplayScheduler build_dag (4096 Zipf)",
+      "trials": 11,
+      "ns_per_op": 77.2705,
+      "ops_per_sec": 12941548.18,
+      "gb_per_sec": 0.0000,
+      "median_ns": 316500.0000,
+      "p95_ns": 403895.5000,
+      "p99_ns": 416179.1000,
+      "ci95_ns": 22262.4251
+    },
+    {
+      "name": "Replay sched+exec (4096 indep, 18C)",
+      "trials": 11,
+      "ns_per_op": 280.1309,
+      "ops_per_sec": 3569760.23,
+      "gb_per_sec": 0.0000,
+      "median_ns": 1147416.0000,
+      "p95_ns": 4409291.5000,
+      "p99_ns": 6342291.1000,
+      "ci95_ns": 1034787.3429
+    },
+    {
+      "name": "Replay sched+exec (4096 Zipf, 18C)",
+      "trials": 11,
+      "ns_per_op": 312.3577,
+      "ops_per_sec": 3201458.16,
+      "gb_per_sec": 0.0000,
+      "median_ns": 1279417.0000,
+      "p95_ns": 7508437.5000,
+      "p99_ns": 7628087.5000,
+      "ci95_ns": 1511585.6488
+    },
+    {
+      "name": "Replay sched+exec (4096 80%hot, 18C)",
+      "trials": 11,
+      "ns_per_op": 213.4604,
+      "ops_per_sec": 4684708.59,
+      "gb_per_sec": 0.0000,
+      "median_ns": 874334.0000,
+      "p95_ns": 3807708.5000,
+      "p99_ns": 5848475.3000,
+      "ci95_ns": 973533.0598
+    },
+    {
+      "name": "LeaderScheduler pack_block (4096 Zipf)",
+      "trials": 11,
+      "ns_per_op": 1837.0667,
+      "ops_per_sec": 544346.06,
+      "gb_per_sec": 0.0000,
+      "median_ns": 7524625.0000,
+      "p95_ns": 9637250.0000,
+      "p99_ns": 10503316.4000,
+      "ci95_ns": 599572.1942
+    }
+  ]
+}
