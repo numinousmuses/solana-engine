@@ -1,0 +1,26 @@
+{
+  "benchmarks": [
+    {
+      "name": "Block Replay exec-only (2048 tx, 18C)",
+      "trials": 9,
+      "ns_per_op": 1759.9692,
+      "ops_per_sec": 568191.75,
+      "gb_per_sec": 0.0000,
+      "median_ns": 3604417.0000,
+      "p95_ns": 13165058.6000,
+      "p99_ns": 14866178.9200,
+      "ci95_ns": 2976457.4676
+    },
+    {
+      "name": "Block Replay E2E (800k PoH+2048tx,18C)",
+      "trials": 9,
+      "ns_per_op": 8805.1963,
+      "ops_per_sec": 113569.30,
+      "gb_per_sec": 0.0000,
+      "median_ns": 18033042.0000,
+      "p95_ns": 26559633.8000,
+      "p99_ns": 28970060.3600,
+      "ci95_ns": 3369549.1824
+    }
+  ]
+}

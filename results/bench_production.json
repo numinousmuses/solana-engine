@@ -1,0 +1,15 @@
+{
+  "benchmarks": [
+    {
+      "name": "Block Producer (pack+exec+mixin, 2048)",
+      "trials": 9,
+      "ns_per_op": 12898.0021,
+      "ops_per_sec": 77531.39,
+      "gb_per_sec": 0.0000,
+      "median_ns": 6191041.0000,
+      "p95_ns": 9927892.2000,
+      "p99_ns": 11332745.6400,
+      "ci95_ns": 1217815.2494
+    }
+  ]
+}
