@@ -1,0 +1,147 @@
+{
+  "benchmarks": [
+    {
+      "name": "ALU-Loop-10k [Interp]",
+      "trials": 11,
+      "ns_per_op": 3.9435,
+      "ops_per_sec": 253581616.48,
+      "gb_per_sec": 0.0000,
+      "median_ns": 315500.0000,
+      "p95_ns": 444270.5000,
+      "p99_ns": 528320.5000,
+      "ci95_ns": 41715.0231
+    },
+    {
+      "name": "ALU-Loop-10k [JIT-Base]",
+      "trials": 11,
+      "ns_per_op": 0.7510,
+      "ops_per_sec": 1331574655.06,
+      "gb_per_sec": 0.0000,
+      "median_ns": 60083.0000,
+      "p95_ns": 103499.5000,
+      "p99_ns": 138166.3000,
+      "ci95_ns": 15457.9749
+    },
+    {
+      "name": "ALU-Loop-10k [JIT-Opt]",
+      "trials": 11,
+      "ns_per_op": 0.3864,
+      "ops_per_sec": 2587734903.13,
+      "gb_per_sec": 0.0000,
+      "median_ns": 30917.0000,
+      "p95_ns": 31000.0000,
+      "p99_ns": 31032.8000,
+      "ci95_ns": 26.4970
+    },
+    {
+      "name": "AMM-Swap-1k [Interp]",
+      "trials": 11,
+      "ns_per_op": 3.9328,
+      "ops_per_sec": 254274346.30,
+      "gb_per_sec": 0.0000,
+      "median_ns": 78667.0000,
+      "p95_ns": 78791.5000,
+      "p99_ns": 78791.9000,
+      "ci95_ns": 69.0118
+    },
+    {
+      "name": "AMM-Swap-1k [JIT-Base]",
+      "trials": 11,
+      "ns_per_op": 0.8978,
+      "ops_per_sec": 1113876823.70,
+      "gb_per_sec": 0.0000,
+      "median_ns": 17958.0000,
+      "p95_ns": 54895.5000,
+      "p99_ns": 84379.1000,
+      "ci95_ns": 13152.0919
+    },
+    {
+      "name": "AMM-Swap-1k [JIT-Opt]",
+      "trials": 11,
+      "ns_per_op": 0.6895,
+      "ops_per_sec": 1450333526.68,
+      "gb_per_sec": 0.0000,
+      "median_ns": 13792.0000,
+      "p95_ns": 13854.0000,
+      "p99_ns": 13870.8000,
+      "ci95_ns": 21.4692
+    },
+    {
+      "name": "Heap-Scan-256 [Interp]",
+      "trials": 11,
+      "ns_per_op": 4.8620,
+      "ops_per_sec": 205677096.37,
+      "gb_per_sec": 0.0000,
+      "median_ns": 199750.0000,
+      "p95_ns": 763646.0000,
+      "p99_ns": 1186229.2000,
+      "ci95_ns": 194081.7843
+    },
+    {
+      "name": "Heap-Scan-256 [JIT-Base]",
+      "trials": 11,
+      "ns_per_op": 0.8022,
+      "ops_per_sec": 1246556223.07,
+      "gb_per_sec": 0.0000,
+      "median_ns": 32958.0000,
+      "p95_ns": 36458.0000,
+      "p99_ns": 39158.0000,
+      "ci95_ns": 1224.7153
+    },
+    {
+      "name": "Heap-Scan-256 [JIT-Opt]",
+      "trials": 11,
+      "ns_per_op": 0.5963,
+      "ops_per_sec": 1676897959.18,
+      "gb_per_sec": 0.0000,
+      "median_ns": 24500.0000,
+      "p95_ns": 27104.0000,
+      "p99_ns": 29020.8000,
+      "ci95_ns": 895.3484
+    },
+    {
+      "name": "Syscall-SHA256 [Interp]",
+      "trials": 11,
+      "ns_per_op": 17.9674,
+      "ops_per_sec": 55656430.09,
+      "gb_per_sec": 0.0000,
+      "median_ns": 12667.0000,
+      "p95_ns": 12750.0000,
+      "p99_ns": 12750.0000,
+      "ci95_ns": 30.7968
+    },
+    {
+      "name": "Syscall-SHA256 [JIT-Base]",
+      "trials": 11,
+      "ns_per_op": 17.5532,
+      "ops_per_sec": 56969696.97,
+      "gb_per_sec": 0.0000,
+      "median_ns": 12375.0000,
+      "p95_ns": 12438.0000,
+      "p99_ns": 12454.8000,
+      "ci95_ns": 22.2383
+    },
+    {
+      "name": "Syscall-SHA256 [JIT-Opt]",
+      "trials": 11,
+      "ns_per_op": 17.4355,
+      "ops_per_sec": 57354376.83,
+      "gb_per_sec": 0.0000,
+      "median_ns": 12292.0000,
+      "p95_ns": 12416.0000,
+      "p99_ns": 12416.0000,
+      "ci95_ns": 33.7916
+    },
+    {
+      "name": "JIT-Opt compile (1000 sBPF insns)",
+      "trials": 11,
+      "ns_per_op": 22.8330,
+      "ops_per_sec": 43796259.80,
+      "gb_per_sec": 0.0000,
+      "median_ns": 22833.0000,
+      "p95_ns": 251396.0000,
+      "p99_ns": 430146.4000,
+      "ci95_ns": 80444.1151
+    }
+  ]
+}

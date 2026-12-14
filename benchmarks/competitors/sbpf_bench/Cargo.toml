@@ -1,0 +1,7 @@
+[package]
+name = "competitor-sbpf-bench"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+solana-sbpf = { path = "../../../baselines/sbpf", features = ["dev-context-only-utils"] }
