@@ -40,7 +40,11 @@ Requires only `clang++` (C++23) and GNU `make` (zero external C++ dependencies r
 # Inspect host hardware & compiler flags
 make info
 
-# Build and run all unit, integration, and property tests
+# Build & run the standalone Solana validator CLI with live JSON-RPC
+make solana-validator
+./build/release/solana-validator --localnet --rpc-port 8899 --slot-ms 200
+
+# Build and run all unit, integration, differential & 3+1 multi-node cluster tests
 make test-all
 
 # Run tests with AddressSanitizer + UndefinedBehaviorSanitizer
@@ -54,6 +58,8 @@ make bench-all
 ```
 
 ## Documentation Index
+
+- [`docs/VALIDATOR_ARCHITECTURE.md`](docs/VALIDATOR_ARCHITECTURE.md) — Complete 14-subsystem `solana-validator` architecture (Gossip, Tower BFT, Turbine, Repair, Snapshot, JSON-RPC)
 
 - [`SPEC.md`](SPEC.md) — Complete subsystem specifications and protocol invariants
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — Systems design, hardware targets, and competitor analysis

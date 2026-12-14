@@ -1,6 +1,6 @@
 # `STATUS.md` — Engineering Status Log
 
-- **Current Phase**: **All 10 Phases Complete, Verified, Benchmarked & Integrated**
+- **Current Phase**: **Complete Standalone C++23 Solana Validator — All 8 Core Engines + All 6 Cluster Protocol Layers Verified & Runnable**
 - **Host**: Apple M5 Pro (18 cores: 6P + 12E, 48 GiB RAM, macOS Darwin 25.6.0 ARM64)
 - **Pinned Baselines**:
   - Agave `baa14fc92c74d23924b0466dacee75f6d6e69d34`
@@ -11,8 +11,11 @@
   - **Stage-Tiled 64B NEON Additive FFT Reed-Solomon**: **1.41× faster** than local pinned Firedancer NEON `fd_reedsol_private_encode_32` (`3.39M shreds/s` vs `2.40M shreds/s` on 1 core; `15.01M shreds/s` on 18 cores).
   - **Accounts DB**: **25.57M reads/s** (18C), **7.03M writes/s** (1C in-mem), **163k writes/s** (1C durable WAL), **20.15 GB/s** NEON `AccountsLtHash`.
   - **Block Replay & Production**: **18.03 ms** full 800k-PoH slot replay (**22.2× real-time**), **63.63 ms** full 800k-PoH leader block production (**1.84×–2.50×** fee revenue vs FIFO).
-  - **Integrated Validator**: Full 8-engine Leader ↔ Follower 3-slot E2E pipeline passing with **bit-exact consensus `bank_hash`** across QUIC ingress, ARM64-JIT AMM swaps, 35% UDP shred loss, and RS erasure recovery.
-- **Open Next Opportunities (for bare-metal Linux deployment)**:
+  - **Complete Multi-Node Standalone Validator (`solana-validator`)**:
+    - Implemented all 6 cluster protocol layers: Stake-Weighted Epoch `LeaderSchedule`, Tower BFT + Ghost `ForkChoice` (with early-vote buffering, >2/3 optimistic confirmation, lockout doubling, root finalization, and equivocation slashing), UDP CRDS `GossipService`, persistent `Blockstore` + lossy UDP Turbine + Ed25519-signed UDP Shred Repair, SHA-256-verified TCP `SnapshotServer`, and zero-dependency HTTP/1.1 Solana JSON-RPC 2.0 server (`JsonRpcServer`).
+    - Verified via live **3+1 Multi-Validator Cluster E2E** (Release + ASan/UBSan): 3 staked validators discover peers via UDP Gossip, rotate leaders, process live HTTP JSON-RPC & QUIC TPU transactions under 25% Turbine UDP loss, reach >2/3 optimistic confirmation & root finalization with bit-exact `bank_hash`, and bootstrap a 4th late-joining node via TCP Snapshot + signed UDP Repair to bit-exact `bank_hash`.
+    - Verified standalone `./build/release/solana-validator --localnet` CLI daemon with live `curl` JSON-RPC 2.0 queries and on-disk WAL persistence.
+- **Open Next Opportunities (for bare-metal Linux / mainnet deployment)**:
   - Linux `AF_XDP` zero-copy UMEM driver + `io_uring` async disk tier for Accounts DB.
   - x86_64 AVX-512 / GFNI backend alongside ARM64 NEON + x86_64 sBPF JIT emitter.
-  - Wide-area Gossip/Turbine/Tower-BFT network clustering for testnet deployment.
+  - Mainnet wire compatibility (full Solana bincode/Agave Gossip CRDS schemas, TLS-encrypted QUIC handshake, Base58 RPC encoding, and full historical mainnet snapshot/ledger replay).

@@ -13,4 +13,4 @@ Correctness is non-negotiable. Every engine has been verified with unconditional
 | `engines/production/` | PASS (1 suite) | PASS (hot-account CU cap, fee vs FIFO) | PASS (Leader produce == Follower replay hash) | PASS (0 errors) | — | Causal arrival-time & 12M write CU cap |
 | `engines/shred/` | PASS (2 suites) | PASS (50% loss, reversed, dupes, tampered) | PASS (100% data-loss MDS recovery) | PASS (0 errors) | — | GF(2^8) MDS + Merkle proof root |
 | `engines/networking/` | PASS (2 suites) | PASS (malformed pkts, DoS rate limit, UDP) | PASS (RFC 9000 varint + stream reassembly) | PASS (0 errors) | — | Bounded connections & packet pool |
-| `engines/validator/` | PASS (3-slot E2E) | PASS (QUIC + 35% UDP loss + ARM64 JIT AMM) | PASS (Leader == Follower bank hash × 3 slots) | PASS (0 errors) | — | Multi-slot root finalization |
+| `engines/validator/` | PASS (3-slot E2E + 3+1 Cluster + CLI RPC) | PASS (QUIC + HTTP RPC + 25–35% UDP loss + equivocation slashing + late-join snapshot/repair) | PASS (All 3+1 nodes bit-exact `bank_hash` & balances) | PASS (0 errors) | — | Tower BFT lockouts, >2/3 Ghost fork choice, SHA-256 snapshot integrity |
