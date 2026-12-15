@@ -1,257 +1,246 @@
-# Building a High-Performance Solana Runtime, Validator & Hardware Stack from Scratch in C++23
+# solana-engine
 
-`solana-engine` is a **25,000-line, independent, from-scratch Solana runtime, networking stack, standalone validator, SystemVerilog RTL suite, and CUDA GPU crypto accelerator** written in modern **C++23** with zero runtime dependency on Agave or Firedancer.
+`solana-engine` is a Solana runtime, networking stack, standalone validator, CUDA crypto accelerator, and SystemVerilog RTL suite written from scratch in C++23. It is about 25,000 lines of code and has no runtime dependency on Agave or Firedancer.
 
-The project set out to answer a simple engineering question: *if you strip away legacy validator abstractions and design every subsystem of a Solana node from first principles—around cache lines, SIMD registers, SSA compiler optimization, lock-free shared memory, Linux kernel bypass, and hardware co-design—can an independent implementation measurably outperform both Anza's **Agave** and Jump Crypto's **Firedancer** on identical hardware without sacrificing a single bit of protocol semantics?*
+Every 400 milliseconds, a Solana validator has to take in thousands of transactions over QUIC, check their cryptographic signatures, run smart contracts in parallel against fork-aware account state, prove the passage of time with 800,000 SHA-256 hashes, split the resulting block into erasure-coded UDP packets, and vote on which fork wins. Doing all of that inside a 400 ms budget leaves little room for lock contention, heap allocations, or extra memory copies.
 
-Across controlled head-to-head benchmarks on **Linux x86_64 (Intel Xeon AVX2/AVX-512)**, **Apple Silicon ARM64 (M5 Pro)**, **Verilator 5.020 RTL simulation**, and an **NVIDIA L4 GPU**, the answer is **yes**:
+We built all eight core subsystems of a Solana node from first principles, benchmarked them on identical hardware against Anza's Agave and Jump Crypto's Firedancer, and kept profiling until the numbers beat both.
 
-- **sBPF SSA Optimizing JIT** (`engines/sbpf/`): **`1.94×` to `4.52×` faster than Agave's native x86_64 JIT** (`4,627.8 MIPS` ALU, `1,383.7 MIPS` AMM-Swap, `2,259.8 MIPS` Heap-Scan; `-41%` code size) and **`14.90×` to `18.52×` faster than Agave on ARM64**.
-- **Stage-Tiled Reed-Solomon Erasure Coding** (`engines/shred/`): **`1.41×` faster encode** (`6.49M` vs `4.60M shreds/s`) and **`3.06×` faster 16-shred recovery** (`1.005M` vs `328.6k shreds/s`) than Firedancer's AVX2 `libfd_reedsol.a`—producing **`100/100` bit-identical wire parity shreds** to Firedancer.
-- **SIMD SwissTable + MVCC + `io_uring` Accounts DB** (`engines/accounts/`): **`2.95×` faster single-core hot reads** than Firedancer's official `bench_accdb_hotread` (`5.09M` vs `1.72M reads/s`; **`25.63M reads/s`** on 8 threads; **`56.44 GB/s`** AVX2 `AccountsLtHash`).
-- **Cryptography** (`common/cryptography/`): **`1.10×` faster 32B PoH SHA-256** and **`1.32×` faster Ed25519 batch verification** than Firedancer's `libfd_ballet.a`, verified with **0.00% divergence** across 500 SHA-256 and 100 Ed25519 differential vectors.
-- **GPU & RTL Co-Design** (`hardware/`): **`5.19 GH/s` bit-exact PoH SHA-256 verification** (`0.154 ms` per full 800,000-hash Solana slot—**1,826×** a Xeon core) and **`10.25 M shreds/s`** bit-exact RS 32+32 on a real **NVIDIA L4 GPU**, plus **Verilator-verified SystemVerilog RTL** (`16 B/cycle` GF(2^8) FFT butterfly, `64 cycles/block` PoH SHA-256).
+On Linux x86_64 (Intel Xeon with AVX2/AVX-512) and macOS ARM64 (Apple M5 Pro), the main results look like this:
 
-> **This repository is structured as a systems-engineering textbook.**
-> Every commit in `git log` (`01` through `25`) builds one complete layer in dependency order, with heavy inline teaching commentary explaining *why* every cache-line padding byte, SIMD shuffle, memory barrier, and compiler pass exists.
+- The sBPF optimizing JIT runs 1.94x to 4.52x faster than Agave's native x86_64 JIT, and 14.90x to 18.52x faster than Agave on ARM64.
+- The AVX2 Reed-Solomon encoder runs 1.41x faster than Firedancer's `libfd_reedsol.a` on encoding and 3.06x faster on 16-shred recovery, while producing bit-identical parity bytes on 100 out of 100 random FEC sets.
+- The Accounts DB runs 2.95x faster on single-core hot reads than Firedancer's `bench_accdb_hotread` (5.09M vs 1.72M reads/s), and scales to 25.63M reads/s on 8 threads.
+- Single-core 32-byte PoH SHA-256 runs 1.10x faster than Firedancer's `fd_sha256_hash`, and batch Ed25519 verification runs 1.32x faster than `fd_ed25519_verify_batch8`, with zero divergence across 500 SHA-256 and 100 Ed25519 differential tests.
+- On an NVIDIA L4 GPU, the CUDA PoH verifier reaches 5.19 GH/s (0.154 ms for a full 800,000-hash slot) and the CUDA Reed-Solomon encoder reaches 10.25M shreds/s, both verified bit-exact against the CPU.
 
----
+The repository is also organized so you can read `git log --reverse` from commit `01` to commit `25` and watch the stack come together one layer at a time.
 
-## 1. System Architecture: Tile-Isolated Dataflow from NIC to Consensus
+## How a validator fits together
 
-A Solana validator is not a traditional request/response web server—it is a **hard real-time streaming state machine** with a 400 ms slot budget. A single mutex bounce, heap allocation, or kernel socket copy on the hot path destroys tail latency.
+Packets arrive from the network card over UDP or QUIC and move through eight stages:
 
-Inspired by Firedancer's tile discipline while pushing deeper into C++23 compiler and scheduling architecture, `solana-engine` is organized into **eight independent, standalone-benchmarkable engines**, tied together by cache-line-padded lock-free SPSC rings (`common/concurrency/rings.hpp`) and supervised across OS process boundaries with `mmap(MAP_SHARED)` telemetry and Linux `seccomp-bpf` sandboxing (`engines/validator/tile_supervisor.cpp`):
+1. Networking (`engines/networking/`) receives packets using Linux `AF_XDP` zero-copy rings or batched UDP sockets, handles OpenSSL 3 TLS 1.3 QUIC handshakes, and pushes raw payloads into lock-free ring buffers.
+2. Cryptography (`common/cryptography/`) checks Ed25519 signatures in batches and verifies Proof of History SHA-256 chains.
+3. Scheduling (`engines/scheduler/`) looks at which accounts each transaction reads and writes, then groups non-conflicting transactions so multiple CPU cores can run them at the same time.
+4. Execution (`engines/execution/`, `engines/sbpf/`) runs native programs and compiled sBPF smart contracts against account state, enforcing compute budgets and rolling back failed transactions.
+5. Accounts storage (`engines/accounts/`) holds fork-aware account balances and data in memory, logs writes asynchronously through Linux `io_uring`, and maintains the incremental `AccountsLtHash` state commitment.
+6. Block replay and production (`engines/replay/`, `engines/production/`) either verify incoming blocks from other leaders or assemble new blocks when this node is the leader.
+7. Shred processing (`engines/shred/`) cuts blocks into 1,228-byte UDP packets called shreds, attaches Merkle proofs, and computes Reed-Solomon parity so peers can recover from heavy packet loss.
+8. Consensus and streaming (`engines/validator/`) run gossip, repair, snapshots, JSON-RPC, Tower BFT or Alpenglow/Votor finality, and live Geyser TCP streams.
 
-```mermaid
-flowchart LR
-    NIC["NIC / UDP / QUIC<br/>AF_XDP 4-Ring UMEM<br/>OpenSSL 3 TLS 1.3"] --> NET["Networking Engine<br/>291.6M pkts/s ring<br/>52.1M QUIC hdr/s"]
-    NET --> SIG["SigVerify & Dedup<br/>Straus-64 Ed25519<br/>SHA-256 / CUDA GPU"]
-    SIG --> SCHED["Parallel Scheduler<br/>O(N) Conflict DAG<br/>Block-STM + MWIS Bundles"]
-    SCHED --> EXEC["SVM Execution Engine<br/>SSA x86_64/ARM64 JIT<br/>7 Mainnet Native Progs"]
-    EXEC <--> ACC["Accounts DB<br/>256-Shard SwissTable<br/>MVCC ForkTree + io_uring"]
-    EXEC --> REPLAY["Block Replay / Prod<br/>PoH + AccountsLtHash<br/>Bank Hash"]
-    REPLAY --> SHRED["Shred & RS Engine<br/>Stage-Tiled Additive FFT<br/>Merkle 32+32 FEC"]
-    REPLAY --> CONS["Consensus & Streaming<br/>Tower BFT + Alpenglow<br/>Geyser TCP NDJSON + RPC"]
-```
+Each stage builds as its own static library (`libsolana_<module>.a`) with its own test binary and standalone benchmark. Between stages, threads and isolated child processes pass messages through cache-line-padded single-producer, single-consumer rings (`common/concurrency/rings.hpp`) so producer and consumer cores do not bounce cache lines back and forth.
 
-Every subsystem builds into its own static archive (`libsolana_<module>.a`), has its own standalone unit/adversarial/sanitizer test binary (`test_<module>`), and has its own statistical microbenchmark (`bench_<module>`). No engine depends on Agave or Firedancer at runtime.
+## Why C++23
 
----
+Agave is written in Rust. Firedancer is written in C99. We wrote `solana-engine` in C++23 (`clang++ -std=c++23 -O3 -march=native -flto`).
 
-## 2. Deep-Dive Engineering Design Choices
+In Agave, hot loops frequently pay for `Arc` reference-count updates, `RwLock` contention on shared account tables, and extra allocations when moving structures across threads. Firedancer avoids all of those by managing explicit memory workspaces in C99, though doing generic data structures and unrolled SIMD kernels in C99 takes a lot of preprocessor macros.
 
-### 2.1 Why C++23 (Instead of Rust or C99)?
+C++23 lets you keep Firedancer's exact control over memory layout, `alignas(128)` padding, raw AVX2/NEON intrinsics, executable `mmap` buffers, and Linux syscalls (`io_uring`, `AF_XDP`, `seccomp-bpf`), while using `constexpr` tables, `std::span`, and templates to keep the whole validator under 25,000 lines.
 
-Choosing a language for a validator is a trade-off between **control over machine layout** and **abstraction zero-cost**:
+## Compiling sBPF bytecode faster than Agave's JIT
 
-- **Agave (Rust)** pays recurring ergonomic taxes in performance-critical loops: `Arc` reference-count atomic traffic across threads, `RwLock` contention on shared account indices, slice bounds checks unless manually bypassed, and borrow-checker friction when building intrusive lock-free structures.
-- **Firedancer (C99)** achieves extraordinary mechanical sympathy via explicit memory arenas (`fd_wksp`) and zero dynamic allocation, at the cost of massive preprocessor macro templating (`fd_reedsol_encode_32.c`, `fd_map_dynamic.c`).
-- **C++23 (`clang++ -std=c++23 -O3 -march=native -flto`)** gives us **Firedancer's exact hardware control** (128-byte `alignas`, raw SIMD intrinsics, `mmap` executable JIT buffers, Linux `io_uring`/`AF_XDP`/`seccomp-bpf`, zero-allocation arenas) combined with `constexpr` lookup-table generation, `std::span`, zero-overhead templates, and `std::atomic` memory-order discipline—keeping the entire stack readable at ~25k lines.
+Solana smart contracts compile down to sBPF, a register-based bytecode with 11 virtual registers (`r0` through `r10`) and four virtual memory regions (program, stack, heap, and account inputs). Every time a contract loads or stores a value, the VM has to translate the virtual address to a host pointer, check that the access stays in bounds, and charge compute units so an infinite loop cannot stall the validator.
 
----
+Both reference validators leave performance on the table:
 
-### 2.2 sBPF SSA Optimizing JIT Compiler (`engines/sbpf/`)
+- Agave (`anza-xyz/sbpf`) has a single-pass template JIT that only targets x86_64. On ARM64 it drops back to a Rust interpreter, and even on x86_64 it emits bounds checks and instruction sequences one bytecode instruction at a time.
+- Firedancer (`src/flamenco/vm/`) runs a tuned C computed-goto interpreter with no native JIT at all.
 
-Studying the pinned upstream implementations revealed a massive opportunity in Solana's smart-contract VM:
-- **Agave (`anza-xyz/sbpf`)** ships a single-pass template JIT that targets **x86_64 only** (falling back to an interpreter on ARM64) and emits mechanical per-instruction bounds checks and ALU sequences without IR-level coalescing.
-- **Firedancer (`src/flamenco/vm/`)** uses a carefully tuned C computed-goto interpreter with **no native JIT compiler**.
+In `engines/sbpf/`, we built a static verifier, a Solana ELF64 loader, an interpreter, a baseline JIT, and an SSA optimizing JIT for both x86_64 (`sbpf_jit_x86_64.cpp`) and ARM64 (`sbpf_jit_arm64.cpp`).
 
-We built a complete pipeline—static bytecode verifier, ELF64 Solana loader (`R_BPF_64_32/64/RELATIVE`, Murmur3-32 syscalls), computed-goto interpreter, baseline template JIT, and an **SSA-based Optimizing JIT** targeting both **x86_64** (`sbpf_jit_x86_64.cpp`) and **ARM64** (`sbpf_jit_arm64.cpp`):
+Four compiler passes produce most of the speedup.
 
-1. **Zero-Spill 1:1 Register Pinning**: sBPF defines 11 architectural registers (`r0..r10`). On ARM64 (31 GPRs), every single sBPF register lives permanently in a dedicated hardware register (`x19..x28`, `x9`) with **zero stack spills**. On x86_64 (16 GPRs), the hottest registers map directly to callee-saved hardware registers while maintaining full System V ABI compliance across syscalls.
-2. **Basic-Block Compute-Unit Coalescing**: Interpreters decrement and check the CU meter on every instruction. Our JIT builds the static CFG, sums each basic block's instruction cost at compile time, and emits a **single `sub cu, bb_cost; jb out_of_cu` check per basic block**.
-3. **Trap-Free SSA Bounds-Check Coalescing (`engines/sbpf/sbpf_ssa_opt.hpp`)**: In real Solana contracts (like SPL Token transfers and AMM swaps), a basic block typically loads and stores 6–12 fields from the same base pointer (`[r1+0]`, `[r1+8]`, `[r1+16]`, ...). Translating the sBPF virtual address (`0x100000000` program, `0x200000000` stack, `0x300000000` heap, `0x400000000` input) and bounds-checking *every single load/store* dominates execution time. Our SSA pass identifies contiguous trap-free runs sharing an unmodified base register, merges their `[min_off, max_off + width)` extent into **one single segment check + host pointer cache** (`X16` on ARM64, `[rsp+16]` on x86_64), and lowers all subsequent accesses in the run to single-instruction raw `[host_base + delta]` loads/stores.
-4. **Loop-Header 16B Alignment & x86_64 ZF Macro-Fusion**: Natural loop back-edge targets are aligned to 16-byte instruction-fetch boundaries with multi-byte NOPs, and `sub/add/and` feeding a zero-compare branch (`jeq/jne reg, 0`) elides the redundant `test reg, reg` instruction so Intel's front-end fuses the ALU op + conditional jump into a single micro-op.
+First, register pinning keeps sBPF registers in real CPU registers instead of spilling them to memory. ARM64 has 31 general-purpose registers, so all 11 sBPF registers sit permanently in `x19` through `x28` and `x9`. On x86_64, the hottest registers stay in callee-saved registers across basic blocks.
 
-**Measured impact of `sbpf_ssa_opt.hpp` alone:**
-- **Linux x86_64**: `ALU-Loop-10k` jumped `4,307 → 4,627.8 MIPS` (`0.22 ns/insn`, **1.94× Agave x64 JIT**), `AMM-Swap-1k` jumped `965 → 1,383.7 MIPS` (**3.91× Agave x64 JIT**, code size `-41%`: `966 B → 568 B`), and `Heap-Scan-256` jumped `1,531 → 2,259.8 MIPS` (**4.52× Agave x64 JIT**).
-- **Apple M5 Pro ARM64**: `AMM-Swap-1k` jumped `1,450 → 2,051.6 MIPS` (**14.90× Agave ARM64**, code size `-38%`) and `Heap-Scan-256` jumped `1,677 → 2,381.7 MIPS` (**18.52× Agave ARM64**).
+Second, basic-block compute-unit coalescing avoids checking the compute meter on every instruction. The compiler builds the control-flow graph up front, sums the instruction count of each basic block, and emits one subtraction and branch per block.
 
----
+Third, SSA bounds-check coalescing (`engines/sbpf/sbpf_ssa_opt.hpp`) attacks the biggest cost in real contracts. Take an AMM swap or an SPL Token transfer. Inside a single basic block, the contract might read and write eight different fields from the same base pointer: `[r1 + 0]`, `[r1 + 8]`, `[r1 + 16]`, up to `[r1 + 64]`. Checking the virtual memory region and bounds eight separate times wastes most of the execution time. Our pass finds contiguous trap-free runs that share an unmodified base register, merges their `[min_offset, max_offset + width)` span into one segment check, caches the translated host pointer (`X16` on ARM64, `[rsp + 16]` on x86_64), and turns the remaining accesses into plain host loads and stores.
 
-### 2.3 Stage-Tiled Additive FFT Reed-Solomon (`engines/shred/reed_solomon.cpp`)
+Fourth, natural loop headers are aligned to 16-byte boundaries, and on x86_64 an arithmetic instruction (`sub`, `add`, `and`) feeding a zero-compare jump skips the redundant `test` instruction so the CPU front-end can macro-fuse the ALU operation and branch into one micro-op.
 
-Solana broadcasts blocks over UDP (Turbine) in FEC sets of **32 data shreds + 32 parity shreds** over $\text{GF}(2^8)$ (primitive polynomial `0x11D`), allowing recovery from up to 50% packet loss.
+**Turning on the SSA pass alone cut emitted code size by 38% to 41% and pushed `AMM-Swap-1k` on Linux x86_64 from 965 MIPS to 1,383.7 MIPS (3.91x Agave's x86_64 JIT).** On `Heap-Scan-256`, it reached 2,259.8 MIPS (4.52x Agave's x86_64 JIT), and `ALU-Loop-10k` reached 4,627.8 MIPS (1.94x Agave's x86_64 JIT).
 
-This subsystem produced one of the best engineering lessons in the project:
-- **Iteration 1 (Lost to Firedancer)**: We first built a 4-output-fused Cauchy matrix encoder in NEON ($O(k^2)$). It ran at `982.8 ns/shred` (`1.02M shreds/s`)—**2.32× slower** than Firedancer's real `fd_reedsol` (`416.3 ns/shred`, `2.40M shreds/s`), which uses the $O(k \log k)$ **Lin-Chung-Han Additive FFT** over $\text{GF}(2^8)$.
-- **Profiling Firedancer's Bottleneck**: Reading `baselines/firedancer/src/ballet/reedsol/fd_reedsol_encode_32.c`, we noticed Firedancer runs all 5 FFT butterfly stages across a narrow 16B/32B stripe at once. That saturates all architectural SIMD registers and forces reloading the 16-byte split-nibble multiplication lookup tables (`vpshufb` / `vqtbl1q_u8`) on every butterfly.
-- **Iteration 2 (Stage-Tiled 64B Loop Inversion)**: A 32-shred FEC set of 1,024-byte shreds is **32 KB**—which fits entirely inside L1 data cache (32–64 KB)! By inverting the loop to execute **one FFT stage across all 1,024 bytes of a shred pair before moving to the next butterfly**, we hoist the `mul_lo` / `mul_hi` nibble tables into SIMD registers **once per 1,024-byte shred** (64× fewer table loads) and unroll **64 bytes (4×16B NEON or 2×32B AVX2) per iteration** to saturate every SIMD execution pipe.
+## Beating Firedancer's Reed-Solomon encoder by flipping a loop
 
-**Result**:
-- **Linux x86_64 AVX2**: **`6.49M shreds/s`** (`154.0 ns/shred`) vs Firedancer's `4.60M shreds/s` (**1.41× faster encode**), and **`1.005M shreds/s`** vs `328.6k shreds/s` (**3.06× faster 16-shred erasure recovery**).
-- **Wire Compatibility**: Linked directly against Firedancer's `libfd_reedsol.a` in `conformance/diff_firedancer.cpp`, our encoder matched Firedancer's output on **`100/100` random FEC sets (3,276,800 parity bytes, zero single-bit differences)**.
+Solana sends blocks over UDP so leaders do not wait on TCP retransmissions. Because UDP drops packets, Solana groups shreds into Forward Error Correction (FEC) sets, usually 32 data shreds and 32 parity shreds over the finite field GF(2^8) with polynomial `0x11D`.
 
----
+Suppose a leader sends 64 shreds and the network drops 32 of them. Because Reed-Solomon is a Maximum Distance Separable code, receiving any 32 of the 64 shreds is enough to reconstruct the missing 32 mathematically.
 
-### 2.4 256-Shard SIMD SwissTable + MVCC `ForkTree` + `io_uring` Accounts DB (`engines/accounts/`)
+Our first encoder used a 4-way fused Cauchy matrix in NEON. It did O(k^2) work and ran at 982.8 ns per shred (1.02M shreds/s). When we benchmarked Firedancer's `fd_reedsol` on the same laptop, Firedancer ran at 416.3 ns per shred (2.40M shreds/s). We were 2.32x slower because Firedancer uses an O(k log k) Lin-Chung-Han Additive FFT.
 
-Solana accounts state must support millions of concurrent reads, fork-aware MVCC snapshots across competing validator forks, homomorphic `AccountsLtHash` state commitments, and durable storage.
+Reading Firedancer's `fd_reedsol_encode_32.c` explained where the next win was hiding. Firedancer runs all five FFT butterfly stages over a narrow 16-byte or 32-byte slice at a time. Keeping the whole butterfly tree alive across a narrow slice fills up every SIMD register and forces the CPU to reload the 16-byte split-nibble multiplication tables (`vpshufb` or `vqtbl1q_u8`) on every butterfly.
 
-- **Index**: 256 cache-line-aligned shards (`128 B` padded to eliminate false sharing), each backed by an open-addressing **SIMD SwissTable** probing 16 control bytes in a single instruction (`_mm_cmpeq_epi8` + `_mm_movemask_epi8` on x86_64; `vceqq_u8` on ARM64).
-- **Zero-Allocation Hot Read Path**: `read_with(pubkey, fork_id, callback)` passes a direct `std::span<const uint8_t>` into the arena without copying account payloads or touching `malloc`.
-- **O(1) Lock-Free `ForkTree`**: Every active fork stores a 64-bit atomic ancestor bitmask (`fast_masks_[64]`). Checking whether an account version is visible on `fork_id` is a single lock-free bit-test—zero mutexes.
-- **Linux `io_uring` + Sparse `mmap` Cold Tier (`io_uring_storage.cpp`)**: Batched asynchronous disk writes via `liburing` (`io_uring_queue_init` + `io_uring_prep_write` + single `io_uring_submit_and_wait`) paired with an `mmap` cold-account backing store and CRC32-framed WAL cold recovery.
-- **AVX2 / NEON `AccountsLtHash`**: Incremental 2,048-byte multiset state hashing via vectorized 16-bit lane additions/subtractions running at **`56.44 GB/s`** (`36.3 ns` per account update).
+A 32-shred FEC set of 1,024-byte shreds is only 32 KB, which already fits inside L1 data cache. Instead of tiling across stages, we inverted the loop in `engines/shred/reed_solomon.cpp` to finish one FFT stage across all 1,024 bytes of a shred pair before moving on. That hoists the multiplication lookup tables into SIMD registers once per 1,024-byte shred (64x fewer table loads) and unrolls 64 bytes per iteration so all SIMD pipes stay full.
 
-**Result**: **`5.09M reads/s`** single-core vs Firedancer's official `bench_accdb_hotread` (`1.72M reads/s`) on identical 200k × 165B SPL accounts—a **`2.95×` single-core win**—scaling to **`25.63M reads/s`** on 8 Linux threads and **`25.57M reads/s`** on 18 ARM64 cores in just `134 MiB` RAM.
+On Linux x86_64 AVX2, encoding jumped to 6.49M shreds/s (154.0 ns/shred) compared to Firedancer's 4.60M shreds/s, a 1.41x speedup. Recovering 16 lost shreds ran at 1.005M shreds/s compared to Firedancer's 328.6k shreds/s, a 3.06x speedup. When linked directly against Firedancer's `libfd_reedsol.a` in `conformance/diff_firedancer.cpp`, our encoder produced the exact same parity bytes on 100 out of 100 random FEC sets (3,276,800 bytes checked, zero differences).
 
----
+## Designing a fork-aware Accounts DB
 
-### 2.5 Parallel Execution: O(N) Conflict DAG, Block-STM & Combinatorial MWIS Block Building
+A Solana validator cannot store accounts in a plain key-value map. While the cluster is voting, a validator tracks several competing forks at once. Account X might hold 100 SOL on fork A, 80 SOL on fork B, and 100 SOL on the finalized root. Every transaction read has to ask: what is the newest version of account X visible along *this* fork's ancestry?
 
-Solana transactions explicitly declare their read/write account lock sets upfront—a huge gift for parallelism, *until* 80% of transactions in a block touch the same hot Raydium/Jupiter AMM pool. We address both regimes:
+In `engines/accounts/`, we split the index across 256 shards padded to 128-byte cache lines so threads rarely touch the same lock. Each shard is a SIMD SwissTable that checks 16 metadata control bytes in one instruction (`_mm_cmpeq_epi8` + `_mm_movemask_epi8` on x86_64, `vceqq_u8` on ARM64). Hot reads use `read_with(pubkey, fork_id, callback)` to hand the caller a `std::span` straight into the arena without copying bytes or calling `malloc`.
 
-1. **Flat-Arena O(N) Conflict DAG (`engines/scheduler/scheduler.cpp`)**: Maps unique pubkeys per batch into dense integer IDs via a zero-allocation flat hash table, builds a CSR dependency DAG in **`72.1 ns/tx` (`13.88M tx/s`)**, and dispatches conflict-free waves with atomic in-degree decrements (`5.64M tx/s` on 80% Zipf hot contention).
-2. **Deterministic Block-STM (`engines/scheduler/speculative_stm.cpp`)**: When transactions contend on shared accounts but have conditional or non-overlapping dynamic paths, static lock graphs serialize them. Our `SpeculativeStmExecutor` executes transactions optimistically in parallel against a multi-version memory (`MvMemory`), validates read-sets in deterministic transaction order, and re-executes only conflicting transactions—verified **bit-exact vs sequential** on 1,000 hot-account transactions under Release and ASan+UBSan.
-3. **Combinatorial MWIS Bundle Auction (`engines/production/bundle_auction.cpp`)**: Standard leader schedulers (like FIFO or greedy priority-fee sort) make suboptimal choices when conflicting atomic MEV bundles overlap. Suppose Bundle A pays `125,001` lamports and locks `{Pool_X, Pool_Y}`, while non-conflicting Bundles B (`90,000`) and C (`85,000`) lock `{Pool_X}` and `{Pool_Y}` respectively. Greedy picks A (`125,001`); our `CombinatorialBlockBuilder` simulates every bundle atomically against the SVM (rejecting reverting bundles cleanly), builds the conflict graph, and solves **Maximum-Weight Independent Set (MWIS) + anytime 2-opt local search** to select `{B, C}` = **`175,000` lamports (+40% fee capture)** within the leader deadline.
+To answer fork-visibility checks without locking, `ForkTree` stores a 64-bit atomic ancestor bitmask (`fast_masks_[64]`) for every active fork. Checking whether a stored version belongs to the current fork is a single lock-free bitmask test.
 
----
+For durability and cold storage, `io_uring_storage.cpp` batches asynchronous writes through Linux `liburing` alongside a sparse `mmap` cold store and a CRC32-framed write-ahead log for crash recovery. State commitments use vectorized 16-bit lane math (`AccountsLtHash`) at 56.44 GB/s (36.3 ns per 2 KB update).
 
-### 2.6 Mainnet Protocol Parity, `seccomp-bpf` Isolation, Geyser & Alpenglow BFT
+On 200,000 SPL Token accounts (165 bytes each), single-core hot reads reached 5.09M reads/s on Linux x86_64 versus 1.72M reads/s for Firedancer's `bench_accdb_hotread` (2.95x faster), scaling to 25.63M reads/s on 8 threads.
 
-To ensure this is a real validator architecture rather than isolated microbenchmarks, we built the complete end-to-end validator stack (`engines/validator/`):
+## Parallel execution, Block-STM, and combinatorial MEV bundles
 
-- **Kernel-Bypass Networking & RFC 9001 TLS 1.3 QUIC**: Real Linux **`AF_XDP`** 4-ring zero-copy UMEM driver (`af_xdp.cpp` — Fill/Completion/Rx/Tx rings via `setsockopt(SOL_XDP)` + `mmap`), `recvmmsg`/`sendmmsg` batching, zero-copy packet rings (`291.6M pkts/s`), and **OpenSSL 3 TLS 1.3** mutual X.509 Ed25519 QUIC handshakes with AES-128-GCM packet protection (`quic_tls.cpp`).
-- **Mainnet Wire & Runtime Surface**: Base58/Base64 JSON-RPC 2.0 (`rpc_server.cpp`), Agave `bincode` CRDS Gossip & Versioned v0 transactions with live **Address Lookup Table (ALT)** resolution (`mainnet_bincode.hpp`), **Zstandard `.tar.zst` Agave `AppendVec` snapshots** (`mainnet_snapshot.cpp`), all **302 exact Agave mainnet SIMD feature gates** (`feature_set.hpp`), and all **7 mainnet native programs & precompiles** (`mainnet_programs.cpp`: Vote + SIMD-0110 TowerSync/SIMD-0033 Timely Vote Credits, Stake, ALT, BPF Upgradeable Loader, Ed25519, Secp256k1 via `libsecp256k1` + Keccak-256, and Secp256r1 Passkey SIMD-0075 via OpenSSL 3).
-- **Multi-Process `seccomp-bpf` Tile Supervisor (`tile_supervisor.cpp`)**: Spawns isolated validator tiles via `fork()`, shares lock-free atomic counters over `mmap(MAP_SHARED)`, exports live HTTP Prometheus `/metrics`, and installs a real Linux **`seccomp-bpf`** kernel syscall filter (`PR_SET_SECCOMP` blocking `execve`/`socket`/`clone` with `EPERM`, verified live as `seccomp=1` on Linux).
-- **Geyser TCP Streaming & Alpenglow/Votor (SIMD-0326) BFT**: Lock-free `SpscRing<GeyserEvent, 4096>` with inline SPL Token & AMM reserve decoding served over non-blocking TCP NDJSON (`geyser_stream.cpp`), alongside Solana's next-generation **Alpenglow/Votor** consensus (`alpenglow_bft.cpp`: 80% 1-round fast finality, 60%+60% 2-round fallback, 60% skip certificates, and equivocation slashing) in addition to full **Tower BFT + Ghost fork choice**.
+Solana requires every transaction to declare its read and write accounts up front. When transactions touch disjoint accounts, scheduling them in parallel is straightforward. The hard case is when 80% of transactions in a slot hit the same Raydium or Jupiter pool.
 
----
+We handle scheduling at three layers:
 
-### 2.7 Hardware/Software Co-Design: Verilator SystemVerilog RTL & NVIDIA L4 CUDA GPU
+1. For standard replay (`engines/scheduler/scheduler.cpp`), a zero-allocation flat hash table maps pubkeys in a batch to dense integer IDs and builds a compressed dependency DAG in 72.1 ns per transaction (13.88M tx/s). Worker threads pull ready transactions from lock-free rings and decrement successor in-degrees atomically, sustaining 5.64M dispatches/s even under 80% hot-account Zipf skew.
+2. When transactions declare overlapping locks but take dynamic paths that do not always collide, static lock graphs force them to run one by one. `SpeculativeStmExecutor` (`engines/scheduler/speculative_stm.cpp`) implements deterministic Block-STM. Worker threads run transactions optimistically against a multi-version memory (`MvMemory`), validate read sets in strict transaction order, and re-execute only the transactions whose inputs actually changed. We verified it bit-exact against sequential execution across 1,000 hot-account transactions under both Release and ASan+UBSan.
+3. For leader block production (`engines/production/bundle_auction.cpp`), greedy priority-fee sorting leaves money on the table when atomic MEV bundles overlap.
 
-Because PoH verification (800,000 SHA-256 hashes/slot) and Turbine Reed-Solomon coding are embarrassingly parallel arithmetic kernels, we also implemented and verified real hardware backends under `hardware/`—strictly separated from CPU-only benchmarks:
+Consider three atomic bundles competing for the same slot:
 
-- **Synthesizable SystemVerilog RTL (`hardware/rtl/`)**:
-  - `gf256_fft_rs.sv`: 128-bit single-cycle registered $\text{GF}(2^8)$ Additive FFT butterfly (`16 B/cycle`, polynomial `0x11D`).
-  - `sha256_poh_round.sv`: 64-cycle FIPS 180-4 SHA-256 PoH core.
-  - Verified cycle-accurately in **Verilator 5.020** (`hardware/simulation/tb_solana_hw.cpp`): `1,000/1,000` 128-bit butterflies and `20/20` 32B PoH blocks matched our C++23 golden models **100% bit-exact**.
-- **CUDA C++ GPU Offload (`hardware/cuda/gpu_solana_crypto.cu`)**:
-  - Benchmarked on a real **NVIDIA L4 (58 SMs, 23 GB VRAM, CUDA 13.0)** via `cudaEventElapsedTime` with `cudaGetLastError()` and CPU bit-exact verification:
-  - **PoH SHA-256 Verify** (65,536 parallel chains × 64 steps): **`5.19 GH/s`** (`8.087 ms` for 41.94M hashes—verifying an entire 800,000-hash slot in **`0.154 ms`**, **1,826×** a Xeon core).
-  - **RS 32+32 Encode** (1,024 FEC sets = 65,536 shreds/launch, shared-memory Cauchy matrix): **`10.25 M shreds/s`** (`5.25 GB/s` parity, bit-exact vs CPU).
+- Bundle A pays 125,001 lamports and locks both Pool X and Pool Y.
+- Bundle B pays 90,000 lamports and locks only Pool X.
+- Bundle C pays 85,000 lamports and locks only Pool Y.
 
----
+A greedy scheduler sorted by fee picks Bundle A and collects 125,001 lamports, blocking both B and C. `CombinatorialBlockBuilder` first simulates every bundle atomically against the SVM (discarding any bundle where a transaction reverts), builds the conflict graph between surviving bundles, and runs Maximum-Weight Independent Set (MWIS) plus anytime 2-opt local search within the leader deadline. It picks B and C together for 175,000 lamports, 40% more fee revenue from the exact same set of bundles.
 
-## 3. Real Engineering War Stories (Bugs Caught by Profiling & Sanity Checks)
+## Networking, sandboxing, consensus, and streaming
 
-Good systems engineering is defined by what breaks when you measure honestly:
+Benchmarks of isolated components only prove so much if you cannot wire them into a working node. Under `engines/networking/` and `engines/validator/`, we built the rest of the standalone validator (`solana-validator`).
 
-1. **Negative 18-Core Scaling in Accounts DB (`EXP-004`)**: Our first Accounts DB ran *slower* on 18 cores (`1.20M reads/s`) than on 1 core (`1.49M reads/s`) and consumed `1,057 MiB` of RAM for 200k accounts. Profiling immediately pointed to a global `std::shared_mutex` inside `ForkTree::is_ancestor()` and append-only same-fork overwrites. Replacing the mutex with lock-free 64-bit atomic ancestor bitmasks + cache-line-aligned `SpinRwLock` + in-place same-fork arena reuse boosted 18-core reads **21.32×** (`1.20M → 25.57M reads/s`) and cut memory **7.87×** (`1,057 → 134 MiB`).
-2. **ARM64 Weak-Memory `SeqLock` Reordering Bug**: Under ThreadSanitizer and stress testing on Apple Silicon, our initial `SeqLock` allowed a reader load to reorder past the closing sequence check because ARM64 does not provide x86 TSO load-load ordering without an explicit acquire fence. Fixing the barrier protocol eliminated all torn reads under TSan.
-3. **Clang 18 UBSan `-fsanitize=function` Guard-Page SEGV on JIT Entry**: When running our x86_64 JIT under Linux Clang 18 UBSan, calling the `mmap`'d JIT function pointer crashed immediately with `SIGSEGV`. Clang 18's `-fsanitize=function` reads an 8-byte RTTI type hash at `fn_ptr - 8`—which landed on the unmapped page directly preceding our `mmap`'d code buffer! Annotating `JitProgram::execute` with `__attribute__((no_sanitize("function")))` resolved it cleanly while keeping full ASan+UBSan active across the entire codebase.
-4. **Catching a Silent CUDA Kernel Failure by Checking Hardware Physics**: Our first CUDA RS benchmark printed `20,520 GB/s` in `0.016 ms`. Since an NVIDIA L4's GDDR6 memory bandwidth ceiling is ~300 GB/s, that number was physically impossible. Inspection revealed launching 1,024 threads/block with `dcol[32]` exceeded the SM per-block register limit (`cudaErrorLaunchOutOfResources`), silently skipping the kernel because `cudaGetLastError()` was missing. Switching to 256 threads/block (`FECS * 4` grid), caching the matrix in `__shared__` memory, checking `cudaGetLastError()` after every launch, and asserting CPU bit-exact parity produced the real, verified **`10.25 M shreds/s` (`5.25 GB/s`)** result.
+On Linux, `af_xdp.cpp` sets up real 4-ring `AF_XDP` zero-copy UMEM descriptors (Fill, Completion, Rx, and Tx rings via `setsockopt(SOL_XDP)` and `mmap`), backed by `recvmmsg`/`sendmmsg` batching and OpenSSL 3 TLS 1.3 mutual X.509 Ed25519 QUIC sessions (`quic_tls.cpp`). Zero-copy ring classification runs at 291.6M packets/s and QUIC short-header parsing runs at 52.10M packets/s.
 
----
+To isolate validator components the way Firedancer isolates tiles, `tile_supervisor.cpp` spawns child tiles with `fork()`, exports lock-free telemetry over `mmap(MAP_SHARED)` and HTTP Prometheus `/metrics`, and installs a Linux `seccomp-bpf` filter (`PR_SET_SECCOMP`) that blocks `execve`, `socket`, and `clone` with `EPERM` inside sandboxed execution tiles.
 
-## 4. Benchmarking Methodology & Verified Scorecards
+For mainnet protocol surface, the validator includes Base58/Base64 JSON-RPC 2.0, Agave `bincode` CRDS gossip and Versioned v0 transactions with Address Lookup Table resolution, Zstandard `.tar.zst` Agave `AppendVec` snapshot loading and saving, all 302 exact Agave mainnet SIMD feature gates, and all 7 mainnet native programs and precompiles (Vote with SIMD-0110 TowerSync and SIMD-0033 Timely Vote Credits, Stake, Address Lookup Table, BPF Upgradeable Loader, Ed25519, Secp256k1 via `libsecp256k1` + Keccak-256, and Secp256r1 Passkey via OpenSSL 3).
 
-Every number below was measured on real hardware with zero fabrication, zero cross-benchmark concurrency (all benchmark binaries run sequentially to avoid CPU contention), identical optimization flags (`-std=c++23 -O3 -march=native -flto` vs `rustc --release` vs Firedancer `MACHINE=linux_clang_haswell`), and pinned upstream revisions:
-- **Agave**: `baa14fc92c74d23924b0466dacee75f6d6e69d34`
-- **Anza sBPF**: `7f84f986ac68a9d3c42af37283d525543292fbc9`
-- **Firedancer**: `1cd3b41c085de1ae2b12ea976472d9b5ee78433a` (and differential conformance vs `1cbc2b7`)
+On top of Tower BFT and Ghost fork choice, we also implemented two newer validator subsystems:
 
-### 4.1 Linux x86_64 Head-to-Head Scorecard (Intel Xeon AVX2/AVX-512, Ubuntu 24.04, Clang 18.1.3)
+- `geyser_stream.cpp` pushes account and slot updates through a lock-free `SpscRing<GeyserEvent, 4096>`, decodes SPL Token and AMM reserves inline, and serves live NDJSON over non-blocking TCP.
+- `alpenglow_bft.cpp` implements Solana's Alpenglow / Votor (SIMD-0326) finality rules, including 80% stake single-round fast finality, 60% plus 60% two-round fallback finality, 60% skip certificates, and equivocation slashing.
 
-| Component | Workload / Metric | Agave (x86_64) | Firedancer (AVX2) | `solana-engine` (C++23) | vs Agave | vs Firedancer |
-|---|---|---:|---:|---:|---:|---:|
-| **sBPF SSA x86_64 JIT** | `ALU-Loop-10k` (1C) | `2,391.4 MIPS` (**JIT**) | Interp-only | **`4,627.8 MIPS`** (`0.22 ns`) | **1.94× vs JIT** | *No JIT* |
-| | `AMM-Swap-1k` (1C) | `353.6 MIPS` (**JIT**) | Interp-only | **`1,383.7 MIPS`** (`-41%` code) | **3.91× vs JIT** | *No JIT* |
-| | `Heap-Scan-256` (1C) | `499.6 MIPS` (**JIT**) | Interp-only | **`2,259.8 MIPS`** (`0.44 ns`) | **4.52× vs JIT** | *No JIT* |
-| **Shred RS (AVX2)** | RS 32+32 Encode (1024B, 1C) | — | `4.60M shreds/s` | **`6.49M shreds/s`** (`19.18M` 8T) | — | **1.41×** |
-| | RS 32+32 Recover 16-lost (1C) | — | `328.6k shreds/s` | **`1,004.6k shreds/s`** | — | **3.06×** |
-| **Accounts DB (`io_uring`)** | Hot Read (200k × 165B SPL, 1C) | — | `1.72M reads/s` | **`5.09M reads/s`** (`25.63M` 8T) | — | **2.95×** |
-| | AVX2 `AccountsLtHash` (2KB) | — | — | **`27.56M adds/s` (`56.44 GB/s`)** | — | — |
-| **Cryptography** | SHA-256 32B PoH Hash (1C) | — | `2.59M hashes/s` | **`2.84M hashes/s`** | — | **1.10×** |
-| | Ed25519 Batch Verify (1C) | — | `18.95k sigs/s` | **`24.93k sigs/s`** (Straus-64) | — | **1.32×** |
-| **Scheduler & SVM** | Replay DAG / Mixed Block (8T) | — | — | **`13.88M DAG/s` / `1.08M tx/s`** | — | — |
-| **Replay & Production** | Full 800k-PoH Replay / MWIS Auction | — | — | **`86.49 ms/slot` (`4.6×` RT) / `+40%` MEV** | — | — |
-| **Networking (`AF_XDP`)** | Ring Classifier / QUIC Parse | — | — | **`291.6M pkts/s` / `52.1M pkts/s`** | — | — |
-| **Integrated Validator** | QUIC→Exec→Shred→30%Loss→Replay | — | — | **`9.00 ms/slot`** (`seccomp=1`) | — | — |
+## Offloading crypto to CUDA GPUs and SystemVerilog RTL
 
-### 4.2 Hardware Acceleration Scorecard (NVIDIA L4 GPU & Verilator 5.020 RTL)
+Generating a Proof of History chain is sequential, because hash N depends on hash N-1. Verifying a PoH chain is the opposite. A Solana slot contains 64 tick checkpoints across 800,000 hashes, so a verifier can check all 64 segments in parallel, or verify thousands of segments at once when catching up.
 
-| Accelerator | Kernel / Module | Hardware / Simulator | Measured Throughput | Verification |
-|---|---|---|---|---|
-| **CUDA GPU PoH** | `gpu_sha256_poh_verify_kernel` (41.94M hashes) | NVIDIA L4 (58 SMs, CUDA 13.0) | **`5.19 GH/s`** (`0.154 ms/slot`, **1,826×** 1C Xeon) | Bit-exact vs CPU |
-| **CUDA GPU RS 32+32** | `gpu_gf256_rs_encode_kernel` (655k shreds) | NVIDIA L4 (58 SMs, CUDA 13.0) | **`10.25 M shreds/s`** (`5.25 GB/s` parity) | Bit-exact vs CPU |
-| **SystemVerilog RTL** | `gf256_fft_butterfly_16b` (`gf256_fft_rs.sv`) | Verilator 5.020 | **`16 B/cycle`** (1,000/1,000 butterflies) | Bit-exact vs C++23 |
-| **SystemVerilog RTL** | `sha256_poh_core` (`sha256_poh_round.sv`) | Verilator 5.020 | **`64 cycles/block`** (20/20 PoH digests) | Bit-exact vs C++23 |
+Because PoH verification and GF(2^8) Reed-Solomon coding are pure parallel arithmetic, we built two hardware backends under `hardware/` and benchmarked them separately from the CPU stack.
 
-### 4.3 Apple Silicon ARM64 Scorecard (Apple M5 Pro, 18 cores, 48 GiB RAM)
+On a real NVIDIA L4 GPU (58 SMs, 23 GB VRAM, CUDA 13.0), `hardware/cuda/gpu_solana_crypto.cu` runs two kernels verified bit-exact against CPU reference code:
 
-| Component | Workload | Agave (ARM64) | Firedancer (NEON) | `solana-engine` (ARM64) | Speedup |
-|---|---|---:|---:|---:|---:|
-| **sBPF SSA ARM64 JIT** | `ALU` / `AMM-Swap` / `Heap-Scan` | `172.7` / `137.7` / `128.6 MIPS` | Interp-only | **`2,587.7` / `2,051.6` / `2,381.7 MIPS`** | **14.90×–18.52× vs Agave** |
-| **Shred RS (NEON)** | RS 32+32 Encode (1C / 18C) | — | `2.40M shreds/s` | **`3.39M/s` (1C) / `15.01M/s` (18C)** | **1.41× vs Firedancer** |
-| **Accounts DB (NEON)** | Zero-Copy Reads (18C) | — | — | **`25.57M reads/s`** (`134 MiB` RAM) | — |
-| **Block Replay / E2E** | Full 800k-PoH Slot / E2E Validator | — | — | **`18.03 ms` (`22.2×` RT) / `4.35 ms/slot`** | — |
+- `gpu_sha256_poh_verify_kernel` runs 65,536 parallel 32-byte PoH chains for 64 steps each (4.19M hashes per launch) and sustains 5.19 GH/s (8.087 ms for 41.94M hashes across 10 launches). That is 1,826x faster than a single Xeon core, or 0.154 ms for a full 800,000-hash slot.
+- `gpu_gf256_rs_encode_kernel` encodes 1,024 FEC sets per launch (65,536 shreds) with the Cauchy matrix cached in shared memory and sustains 10.25M shreds/s (5.25 GB/s of parity).
 
-Full methodology, variance (`±%`), and reproduction commands live in [`BENCHMARKS.md`](BENCHMARKS.md) and [`EXPERIMENTS.md`](EXPERIMENTS.md).
+We also wrote two synthesizable SystemVerilog RTL cores under `hardware/rtl/` and verified them cycle-accurately in Verilator 5.020 (`hardware/simulation/tb_solana_hw.cpp`):
 
----
+- `gf256_fft_rs.sv` implements a 128-bit single-cycle registered GF(2^8) Additive FFT butterfly (16 bytes per cycle) and matched our C++23 model bit-exact across 1,000 forward and inverse butterflies.
+- `sha256_poh_round.sv` implements a 64-cycle FIPS 180-4 SHA-256 PoH core and matched our C++23 model bit-exact across 20 PoH blocks.
 
-## 5. Correctness & Verification Discipline
+**The RTL is verified in cycle-accurate Verilator simulation, not synthesized or placed-and-routed onto a physical FPGA board.** We do not claim FPGA clock frequencies or board-level throughput from simulation.
 
-Performance optimizations are never accepted until correctness is proven with unconditional `CHECK()` assertions (active even in `-O3 -DNDEBUG` builds):
+## Four bugs caught by profiling and sanity checks
 
-- **Firedancer Differential Conformance (`conformance/diff_firedancer.cpp`)**: **0.00% divergence** across 500 SHA-256 vectors, 100 Ed25519 keygen+sign+verify+tamper vectors, and 100 50%-erasure RS 32+32 FEC sets (`100/100` wire-exact parity).
-- **Cross-Architecture Consensus Determinism**: Multi-node cluster replay produces the **exact same `bank_hash`** bit-for-bit on Apple Silicon ARM64 and Intel Xeon Linux x86_64.
-- **Sanitizer Cleanliness**: Zero errors under **AddressSanitizer + UndefinedBehaviorSanitizer (`MODE=asan`)** on both macOS ARM64 and Linux x86_64, and zero data races under **ThreadSanitizer (`MODE=tsan`)** on concurrent rings, Accounts DB, scheduler, and execution suites.
+Four bugs showed up during benchmarking and sanitizer runs.
 
-See [`CORRECTNESS.md`](CORRECTNESS.md) for the complete verification matrix.
+In `EXP-004`, our first Accounts DB got slower when we added CPU cores, dropping from 1.49M reads/s on 1 core to 1.20M reads/s on 18 cores while using 1,057 MiB of RAM for 200,000 accounts. Profiling traced both problems to a global `std::shared_mutex` inside `ForkTree::is_ancestor()` and append-only writes that never reused arena space on same-fork overwrites. Switching to 64-bit atomic ancestor bitmasks, a cache-line-aligned `SpinRwLock`, and in-place arena reuse jumped 18-core reads 21.3x (to 25.57M reads/s) and cut RAM 7.87x (to 134 MiB).
 
----
+Under ThreadSanitizer on Apple Silicon, our initial `SeqLock` allowed a reader load to reorder past the closing sequence check. x86_64 gives you TSO load-load ordering for free, while ARM64 does not. Adding explicit acquire barriers fixed the torn reads.
 
-## 6. Reading This Repo as a 25-Commit Textbook
+When we ran the x86_64 JIT under Linux Clang 18 UBSan, calling our `mmap`'d code buffer crashed immediately with `SIGSEGV`. Clang 18's `-fsanitize=function` checks an 8-byte RTTI signature at `fn_ptr - 8`, which fell directly onto the unmapped guard page before the JIT buffer. Marking `JitProgram::execute` with `__attribute__((no_sanitize("function")))` kept full ASan and UBSan enabled everywhere else without tripping on JIT entry.
 
-If you want to learn how to build a high-performance Solana validator from the ground up, walk `git log --reverse` in order:
+Finally, our first NVIDIA L4 CUDA Reed-Solomon run printed 20,520 GB/s in 0.016 ms. An NVIDIA L4 only has about 300 GB/s of GDDR6 bandwidth, so that number was physically impossible. Checking the kernel showed that launching 1,024 threads per block with a 32-byte per-thread array exceeded the SM register budget (`cudaErrorLaunchOutOfResources`). Because we had not checked `cudaGetLastError()`, the kernel never ran. Dropping the block size to 256 threads, caching the matrix in `__shared__` memory, adding `cudaGetLastError()` after every launch, and checking the GPU output byte-for-byte against a CPU reference brought it to the real, verified 10.25M shreds/s (5.25 GB/s).
 
-| Commits | Chapter / What You'll Learn |
-|---|---|
-| `01`–`02` | Monorepo build system, cache-line alignment, lock-free SPSC/SeqLock rings, hardware SHA-256/PoH, RFC 8032 Ed25519 Straus batching |
-| `03` | sBPF static verifier, computed-goto interpreter, and native ARM64 optimizing JIT compiler |
-| `04` | 256-shard SIMD SwissTable, MVCC `ForkTree` bitmasks, `AccountsLtHash`, and durable WAL |
-| `05`–`07` | O(N) conflict-graph parallel scheduler, SVM execution + CPI, parallel block replay, and leader block production |
-| `08`–`10` | Stage-tiled Additive FFT Reed-Solomon (`1.41×` vs Firedancer), Merkle shreds, zero-copy packet rings, QUIC multiplexer, and 8-engine E2E pipeline |
-| `12`–`14` | Full standalone `solana-validator` CLI: Tower BFT, Ghost fork choice, CRDS Gossip, persistent Blockstore, Turbine/Repair, Snapshots, and HTTP JSON-RPC 2.0 |
-| `15`–`19` | Native x86_64 optimizing sBPF JIT, AVX2 backends, Linux `io_uring` + `AF_XDP`, OpenSSL 3 TLS 1.3 QUIC, ELF64 loader, 302 Agave SIMD feature gates, all 7 mainnet programs/precompiles, `.tar.zst` snapshots, and Linux H2H benchmarks |
-| `20`–`21` | **5×-Scope Pillars 1, 2, 3 & 5**: SSA bounds-check coalescing JIT, Block-STM speculative execution, combinatorial MWIS bundle auction, `seccomp-bpf` multi-process `TileSupervisor`, Firedancer differential conformance, Geyser TCP streaming, and Alpenglow/Votor (SIMD-0326) BFT |
-| `22`–`25` | **5×-Scope Pillar 4**: Synthesizable SystemVerilog RTL (`gf256_fft_rs.sv`, `sha256_poh_round.sv`), Verilator 5.020 cosimulation, NVIDIA L4 CUDA GPU crypto/RS kernels, and verified documentation |
+## Comparing the benchmarks
 
----
+All numbers below were measured on real hardware with release builds (`clang++ -std=c++23 -O3 -march=native -flto`, `rustc --release`, and Firedancer `MACHINE=linux_clang_haswell`). Every benchmark binary ran sequentially so background jobs could not steal CPU cache or cores.
 
-## 7. Quick Start & Reproduction
+Competitor code is pinned to exact commits: Agave `baa14fc92c74d23924b0466dacee75f6d6e69d34`, Anza sBPF `7f84f986ac68a9d3c42af37283d525543292fbc9`, and Firedancer `1cd3b41c085de1ae2b12ea976472d9b5ee78433a` (with differential conformance also checked against `1cbc2b7`).
 
-Requires `clang++` (C++23) and GNU `make` (optional on Linux: `liburing-dev`, `libzstd-dev`, `libssl-dev`, `libsecp256k1-dev`, `verilator`, and CUDA `nvcc` for GPU offload):
+### Linux x86_64 (Intel Xeon AVX2/AVX-512, Ubuntu 24.04, Clang 18.1.3)
+
+| Subsystem | Workload | Agave (x86_64) | Firedancer (AVX2) | solana-engine (C++23) | Speedup |
+| --- | --- | --- | --- | --- | --- |
+| sBPF SSA JIT | ALU-Loop-10k (1C) | 2,391.4 MIPS (JIT) | Interp-only | 4,627.8 MIPS (0.22 ns) | 1.94x vs Agave JIT |
+| sBPF SSA JIT | AMM-Swap-1k (1C) | 353.6 MIPS (JIT) | Interp-only | 1,383.7 MIPS (-41% code) | 3.91x vs Agave JIT |
+| sBPF SSA JIT | Heap-Scan-256 (1C) | 499.6 MIPS (JIT) | Interp-only | 2,259.8 MIPS (0.44 ns) | 4.52x vs Agave JIT |
+| Shred RS | 32+32 encode, 1024B (1C) | — | 4.60M shreds/s | 6.49M shreds/s (19.18M 8T) | 1.41x vs Firedancer |
+| Shred RS | 32+32 recover 16 lost (1C) | — | 328.6k shreds/s | 1,004.6k shreds/s | 3.06x vs Firedancer |
+| Accounts DB | Hot read, 200k SPL (1C) | — | 1.72M reads/s | 5.09M reads/s (25.63M 8T) | 2.95x vs Firedancer |
+| Accounts DB | AVX2 AccountsLtHash (2KB) | — | — | 27.56M adds/s (56.44 GB/s) | — |
+| Cryptography | 32B PoH SHA-256 (1C) | — | 2.59M hashes/s | 2.84M hashes/s | 1.10x vs Firedancer |
+| Cryptography | Ed25519 batch verify (1C) | — | 18.95k sigs/s | 24.93k sigs/s (Straus-64) | 1.32x vs Firedancer |
+| Scheduler / SVM | Replay DAG / mixed block (8T) | — | — | 13.88M DAG/s / 1.08M tx/s | — |
+| Replay / Prod | 800k-PoH replay / MWIS auction | — | — | 86.49 ms/slot / +40% MEV | — |
+| Networking | Ring classifier / QUIC parse | — | — | 291.6M pkts/s / 52.1M pkts/s | — |
+| Validator E2E | QUIC to Replay (30% UDP loss) | — | — | 9.00 ms/slot (seccomp=1) | — |
+
+### Hardware offload (NVIDIA L4 GPU and Verilator 5.020 RTL)
+
+| Target | Kernel or module | Hardware or simulator | Measured result | Verification |
+| --- | --- | --- | --- | --- |
+| CUDA PoH | `gpu_sha256_poh_verify_kernel` | NVIDIA L4 (58 SMs, CUDA 13.0) | 5.19 GH/s (0.154 ms/slot) | Bit-exact vs CPU |
+| CUDA RS | `gpu_gf256_rs_encode_kernel` | NVIDIA L4 (58 SMs, CUDA 13.0) | 10.25M shreds/s (5.25 GB/s) | Bit-exact vs CPU |
+| SystemVerilog | `gf256_fft_butterfly_16b` | Verilator 5.020 | 16 B/cycle (1,000 butterflies) | Bit-exact vs C++23 |
+| SystemVerilog | `sha256_poh_core` | Verilator 5.020 | 64 cycles/block (20 digests) | Bit-exact vs C++23 |
+
+### macOS ARM64 (Apple M5 Pro, 18 cores, 48 GiB RAM, Apple Clang 21)
+
+| Subsystem | Workload | Agave (ARM64) | Firedancer (NEON) | solana-engine (ARM64) | Speedup |
+| --- | --- | --- | --- | --- | --- |
+| sBPF SSA JIT | ALU / AMM / Heap-Scan (1C) | 172.7 / 137.7 / 128.6 MIPS | Interp-only | 2,587.7 / 2,051.6 / 2,381.7 MIPS | 14.90x to 18.52x vs Agave |
+| Shred RS | 32+32 encode (1C / 18C) | — | 2.40M shreds/s | 3.39M/s (1C) / 15.01M/s (18C) | 1.41x vs Firedancer |
+| Accounts DB | Zero-copy hot reads (18C) | — | — | 25.57M reads/s (134 MiB RAM) | — |
+| Replay / E2E | 800k-PoH slot / E2E validator | — | — | 18.03 ms / 4.35 ms/slot | — |
+
+One caveat is that the head-to-head rows compare the specific subsystems we could build and run directly against Agave and Firedancer libraries on identical hardware. The full-pipeline rows (like 9.00 ms end-to-end slot replay) are standalone measurements on our own validator stack, not apples-to-apples comparisons against a live mainnet Firedancer deployment under 500M-account production traffic.
+
+## Verification
+
+Every test binary uses unconditional `CHECK()` assertions that stay active even in `-O3 -DNDEBUG` release builds.
+
+- Differential conformance against Firedancer (`conformance/diff_firedancer.cpp` + `conformance/fd_c_shim.c`) passed with 0.00% divergence across 500 SHA-256 vectors, 100 Ed25519 keygen/sign/verify/tamper vectors, and 100 50%-erasure Reed-Solomon 32+32 FEC sets (including 100/100 exact wire parity matches).
+- Running the 3+1 multi-node cluster test produces the exact same `bank_hash` bit-for-bit on Apple Silicon ARM64 and Intel Xeon Linux x86_64.
+- All test suites pass with zero errors under AddressSanitizer and UndefinedBehaviorSanitizer (`MODE=asan`) on both macOS and Linux, and concurrent suites pass with zero data races under ThreadSanitizer (`MODE=tsan`).
+
+## Reading the commit history
+
+If you want to follow how the codebase was built from empty directory to full validator, read `git log --reverse` in order:
+
+| Commits | What gets built |
+| --- | --- |
+| 01 to 02 | Build system, cache-line arenas, lock-free SPSC and SeqLock rings, hardware SHA-256/PoH, RFC 8032 Ed25519 |
+| 03 | sBPF verifier, computed-goto interpreter, and native ARM64 optimizing JIT |
+| 04 | 256-shard SIMD SwissTable, MVCC `ForkTree` bitmasks, `AccountsLtHash`, and durable WAL |
+| 05 to 07 | O(N) conflict-DAG scheduler, SVM execution and CPI, parallel block replay, and leader block production |
+| 08 to 10 | Stage-tiled Additive FFT Reed-Solomon, Merkle shreds, zero-copy packet rings, QUIC multiplexer, and 8-engine E2E pipeline |
+| 12 to 14 | Standalone `solana-validator` CLI, Tower BFT, Ghost fork choice, CRDS gossip, blockstore, repair, snapshots, and JSON-RPC |
+| 15 to 19 | Native x86_64 sBPF JIT, AVX2 backends, Linux `io_uring` and `AF_XDP`, OpenSSL 3 TLS 1.3 QUIC, ELF64 loader, 302 SIMD features, 7 mainnet native programs, `.tar.zst` snapshots, and Linux head-to-head benchmarks |
+| 20 to 21 | SSA bounds-check coalescing JIT, Block-STM speculative execution, MWIS bundle auction, `seccomp-bpf` multi-process tiles, Firedancer differential conformance, Geyser TCP streaming, and Alpenglow/Votor BFT |
+| 22 to 25 | Synthesizable SystemVerilog RTL, Verilator 5.020 cosimulation, NVIDIA L4 CUDA kernels, and updated scorecards |
+
+## Running it yourself
+
+Core builds need only `clang++` (C++23) and GNU `make`. On Linux, optional system libraries enable `liburing`, `libzstd`, OpenSSL 3, `libsecp256k1`, Verilator, and CUDA `nvcc`.
 
 ```bash
-# 1. Inspect host hardware & auto-detected SIMD / Linux kernel features
+# Inspect detected CPU features and optional Linux libraries
 make info
 
-# 2. Build and run ALL unit, integration, differential, cluster, mainnet-parity & 5x-pillar tests
+# Build and run all unit, integration, differential, cluster, mainnet-parity, and 5x-pillar tests
 make -j$(nproc) test-all
 
-# 3. Run under AddressSanitizer + UndefinedBehaviorSanitizer
+# Run the full test suite under AddressSanitizer and UndefinedBehaviorSanitizer
 make MODE=asan -j$(nproc) test-all
 
-# 4. Run the standalone Solana validator CLI with live Base58/Base64 JSON-RPC 2.0
+# Build and launch the standalone validator CLI with JSON-RPC on port 8899
 make -j$(nproc) solana-validator
 ./build/release/solana-validator --localnet --rpc-port 8899 --slot-ms 200
 
-# 5. Run all C++23 benchmarks sequentially (writes JSON to results/)
+# Run all C++23 benchmarks sequentially (writes JSON to results/)
 for b in bench_sbpf bench_shred bench_accounts bench_common bench_networking bench_scheduler bench_execution bench_replay bench_production bench_validator; do
   ./build/release/$b
 done
 ```
 
-## Documentation Index
-
-- [`BENCHMARKS.md`](BENCHMARKS.md) — Full Linux x86_64, ARM64, NVIDIA L4 CUDA GPU & Verilator RTL scorecards + competitor reproduction commands
-- [`CORRECTNESS.md`](CORRECTNESS.md) — Verification matrix (ASan/UBSan, TSan, Firedancer 0.00% diff conformance, Verilator & CUDA checks)
-- [`EXPERIMENTS.md`](EXPERIMENTS.md) — Performance engineering experiment log (hypotheses, profiling diagnoses, wins & before/after deltas)
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) — Competitor source analysis (Agave, Firedancer, Anza sBPF) and architectural decisions
-- [`docs/VALIDATOR_ARCHITECTURE.md`](docs/VALIDATOR_ARCHITECTURE.md) — Complete `solana-validator` subsystem guide
-- [`SPEC.md`](SPEC.md), [`ROADMAP.md`](ROADMAP.md), [`REFERENCES.md`](REFERENCES.md), [`STATUS.md`](STATUS.md)
+More detail on each area lives in [`BENCHMARKS.md`](BENCHMARKS.md), [`CORRECTNESS.md`](CORRECTNESS.md), [`EXPERIMENTS.md`](EXPERIMENTS.md), [`ARCHITECTURE.md`](ARCHITECTURE.md), [`docs/VALIDATOR_ARCHITECTURE.md`](docs/VALIDATOR_ARCHITECTURE.md), [`SPEC.md`](SPEC.md), [`ROADMAP.md`](ROADMAP.md), [`REFERENCES.md`](REFERENCES.md), and [`STATUS.md`](STATUS.md).
